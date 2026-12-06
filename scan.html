@@ -1,0 +1,390 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>バーコードスキャナー（JAN照会）</title>
+<style>
+  body { font-family: sans-serif; margin: 0; padding: 16px; background: #111; color: #eee; }
+  h1 { font-size: 18px; margin: 0 0 8px; }
+  a { color: #8cf; }
+  label { display: block; font-size: 13px; margin: 14px 0 4px; color: #aaa; }
+  input[type=password], input[type=text] { width: 100%; box-sizing: border-box; padding: 10px; font-size: 16px; border-radius: 6px; border: 1px solid #444; background: #222; color: #eee; }
+  .row { display: flex; gap: 8px; margin: 12px 0; }
+  button { flex: 1; padding: 14px; font-size: 16px; border: 0; border-radius: 8px; background: #2d6cdf; color: #fff; }
+  button.sub { background: #444; }
+  button:disabled { opacity: 0.4; }
+  #scanError { display: none; margin: 8px 0; padding: 10px; border: 1px solid #a33; border-radius: 6px; background: #2a1515; color: #f88; font-size: 14px; line-height: 1.6; word-break: break-all; }
+  #scanVideo { display: none; width: 100%; max-height: 36vh; object-fit: cover; border-radius: 6px; background: #000; margin: 8px 0; }
+  #scanResult { margin-top: 8px; padding: 10px; background: #1a1a2e; border-radius: 6px; font-size: 13px; line-height: 1.8; display: none; }
+  #scanResult .prod-name { font-size: 16px; font-weight: bold; color: #fc9; }
+  #scanResult .prod-row { color: #ccc; }
+  #scanResult .prod-label { color: #888; font-size: 12px; }
+  #scanResult .img-box { text-align: center; margin-bottom: 10px; font-size: 12px; }
+  #scanResult .prod-img { max-width: 100%; max-height: 32vh; background: #fff; border-radius: 6px; }
+  #scanResult .img-cap { color: #888; font-size: 11px; margin-top: 2px; word-break: break-all; }
+  #log { border-top: 1px solid #333; margin-top: 16px; padding-top: 8px; font-size: 13px; line-height: 1.6; }
+  .sys { color: #999; }
+  .tool { color: #c9f; }
+  .err { color: #f88; }
+</style>
+</head>
+<body>
+<h1>📷 バーコードスキャナー <span style="font-size:13px;color:#8cf">v1.0</span></h1>
+<div style="font-size:13px;margin:0 0 8px;"><a href="index.html">→ 音声の忘備録アシスタントはこちら（別ページ）</a></div>
+
+<div class="row">
+  <button id="btnScanStart">スキャン開始</button>
+  <button id="btnScanStop" class="sub" disabled>スキャン停止</button>
+</div>
+<div id="scanError"></div>
+<video id="scanVideo" autoplay muted playsinline></video>
+<div id="scanResult"></div>
+
+<label for="sburl">Supabaseのプロジェクト URL（音声のページと共通。入力済みならそのまま使えます）</label>
+<input type="text" id="sburl" autocomplete="off" placeholder="https://xxxx.supabase.co">
+
+<label for="sbkey">Supabaseの公開キー（publishable key。音声のページと共通）</label>
+<input type="password" id="sbkey" autocomplete="off" placeholder="sb_publishable_...">
+
+<div id="log"></div>
+
+<script>
+// =====================================================================
+// 設定（音声ページと同じ保存名。どちらかで入力すれば両方で使える）
+// =====================================================================
+const SBURL_STORAGE = "gemini4live_sb_url";
+const SBKEY_STORAGE = "gemini4live_sb_key";
+const RPC_TIMEOUT_MS = 20000;
+
+// スキャナー部品（tapirscan）。バージョンを固定し、jsDelivrから「そのままのファイル」を読む
+const TAPIR_VERSION = "1.5.0";
+const TAPIR_BASE = "https://cdn.jsdelivr.net/npm/tapirscan@" + TAPIR_VERSION + "/";
+
+// =====================================================================
+// DOM
+// =====================================================================
+const elSbUrl = document.getElementById("sburl");
+const elSbKey = document.getElementById("sbkey");
+const elErr   = document.getElementById("scanError");
+const elVideo = document.getElementById("scanVideo");
+const elResult = document.getElementById("scanResult");
+const elLog   = document.getElementById("log");
+const btnStart = document.getElementById("btnScanStart");
+const btnStop  = document.getElementById("btnScanStop");
+
+try {
+  const u = localStorage.getItem(SBURL_STORAGE); if (u) elSbUrl.value = u;
+  const k = localStorage.getItem(SBKEY_STORAGE); if (k) elSbKey.value = k;
+} catch (e) {}
+
+function saveSettings() {
+  try {
+    localStorage.setItem(SBURL_STORAGE, elSbUrl.value.trim());
+    localStorage.setItem(SBKEY_STORAGE, elSbKey.value.trim());
+  } catch (e) {}
+}
+
+function esc(s) {
+  return String(s == null ? "" : s).replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+}
+
+// =====================================================================
+// ログ・エラー表示（エラーは画面の上のほうに赤い枠で出す）
+// =====================================================================
+function addLog(text, isErr, isTool) {
+  const d = document.createElement("div");
+  d.className = isErr ? "err" : (isTool ? "tool" : "sys");
+  d.textContent = text;
+  elLog.prepend(d);
+}
+function showError(text) {
+  elErr.textContent = text;
+  elErr.style.display = "block";
+  addLog(text, true);
+}
+function clearError() {
+  elErr.textContent = "";
+  elErr.style.display = "none";
+}
+
+// =====================================================================
+// 音（1回だけ作って使い回す。iPhoneは「スキャン開始」ボタンを押した時に作る必要がある）
+// =====================================================================
+let _beepCtx = null;
+function initBeep() {
+  try {
+    if (!_beepCtx) _beepCtx = new (window.AudioContext || window.webkitAudioContext)();
+    if (_beepCtx.state === "suspended") _beepCtx.resume();
+  } catch (_) {}
+}
+function beep() {
+  try {
+    if (_beepCtx) {
+      const c = _beepCtx;
+      const o = c.createOscillator(), g = c.createGain();
+      o.type = "sine"; o.frequency.value = 1760;
+      g.gain.setValueAtTime(0.25, c.currentTime);
+      g.gain.exponentialRampToValueAtTime(0.01, c.currentTime + 0.12);
+      o.connect(g); g.connect(c.destination);
+      o.start(); o.stop(c.currentTime + 0.12);
+    }
+    if (navigator.vibrate) navigator.vibrate(60);
+  } catch (_) {}
+}
+
+// =====================================================================
+// Supabaseの関数（RPC）を呼ぶ。失敗しても例外は投げず { ok:false, error:"日本語の説明" } を返す
+// =====================================================================
+function hasSupabase() { return !!(elSbUrl.value.trim() && elSbKey.value.trim()); }
+
+async function callSupabaseRpc(fn, body, label) {
+  const base = elSbUrl.value.trim().replace(/\/+$/, "");
+  const key  = elSbKey.value.trim();
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), RPC_TIMEOUT_MS);
+  const started = Date.now();
+  try {
+    addLog(label + "（Supabase）：" + fn + " を呼び出し中...", false, true);
+    const headers = { "Content-Type": "application/json", "apikey": key };
+    if (key.startsWith("eyJ")) headers["Authorization"] = "Bearer " + key;
+    const res = await fetch(base + "/rest/v1/rpc/" + fn, {
+      method: "POST", headers: headers, body: JSON.stringify(body), signal: ctrl.signal
+    });
+    const sec = ((Date.now() - started) / 1000).toFixed(2);
+    addLog(label + "（Supabase）：レスポンス受信 ステータス=" + res.status + "／" + sec + "秒", false, true);
+    const text = await res.text();
+    let data;
+    try { data = JSON.parse(text); } catch (e) { return { ok: false, error: label + "の返事を読み取れませんでした。返事の先頭：" + text.slice(0, 120) }; }
+    if (!res.ok) { return { ok: false, error: label + "が失敗しました（ステータス" + res.status + "）：" + ((data && (data.message || data.hint || data.error)) || text.slice(0, 120)) }; }
+    return data;
+  } catch (e) {
+    if (e && e.name === "AbortError") return { ok: false, error: label + "が" + (RPC_TIMEOUT_MS / 1000) + "秒以内に終わりませんでした" };
+    return { ok: false, error: label + "に接続できませんでした。詳細：" + e };
+  } finally { clearTimeout(timer); }
+}
+
+// =====================================================================
+// 画像（g4_images）。JPG優先・なければPNGの選択はSupabase側（g4_find_image）で行う
+// =====================================================================
+// 渡されたJANを順に1回ずつ照会し、見つかった時点で止まる（回数は渡した件数まで。無限ループなし）
+async function findImageByJans(jans) {
+  for (const j of jans) {
+    const r = await callSupabaseRpc("g4_find_image", { p_jan: j }, "画像検索");
+    if (!r || r.ok === false) return { error: (r && r.error) || "不明なエラー" };
+    if (r.found && r.file_id) return r;
+  }
+  return null;
+}
+
+// Driveの画像を表示する。1番目のURLで出なければ2番目、それでも出なければ日本語でエラーを表示
+function showScanImage(box, img) {
+  const id = encodeURIComponent(img.file_id);
+  const urls = [
+    "https://drive.google.com/thumbnail?id=" + id + "&sz=w600",
+    "https://lh3.googleusercontent.com/d/" + id + "=w600"
+  ];
+  const openUrl = "https://drive.google.com/file/d/" + id + "/view";
+  let idx = 0;
+  box.innerHTML = "";
+  const el = document.createElement("img");
+  el.className = "prod-img";
+  el.alt = img.file_name || "商品画像";
+  el.onload = () => { addLog("[画像] 表示できました：" + (img.file_name || "") + "（" + (idx + 1) + "番目のURL）", false, true); };
+  el.onerror = () => {
+    idx++;
+    if (idx < urls.length) {
+      addLog("[画像] 1番目のURLで表示できなかったため、2番目のURLを試します", false, true);
+      el.src = urls[idx];
+      return;
+    }
+    box.innerHTML = "";
+    const msg = document.createElement("span");
+    msg.style.color = "#f88";
+    msg.textContent = "画像を表示できませんでした（" + (img.file_name || "") + "）。Driveの共有設定が「リンクを知っている全員」になっているか確認してください。 ";
+    const a = document.createElement("a");
+    a.href = openUrl; a.target = "_blank"; a.rel = "noopener";
+    a.textContent = "Driveで開く";
+    box.appendChild(msg); box.appendChild(a);
+    addLog("エラー：画像を表示できませんでした（" + (img.file_name || "") + "）。2つのURLとも読み込みに失敗しました", true);
+  };
+  el.src = urls[0];
+  box.appendChild(el);
+  const cap = document.createElement("div");
+  cap.className = "img-cap";
+  cap.textContent = img.file_name || "";
+  box.appendChild(cap);
+}
+
+// =====================================================================
+// JANを読み取ったとき：商品情報＋画像を表示
+// =====================================================================
+let _lastScanJan = null;
+let _lastScanTime = 0;
+let _scanSeq = 0;  // スキャンの通し番号（連続スキャン時に古い結果で画面を上書きしないため）
+
+async function handleScanJan(jan) {
+  jan = String(jan).trim();
+  if (!/^\d{13}$/.test(jan)) return;
+  const now = Date.now();
+  if (_lastScanJan === jan && (now - _lastScanTime) < 2000) return;
+  _lastScanJan = jan; _lastScanTime = now;
+  const mySeq = ++_scanSeq;
+  beep();
+  addLog("[スキャン] JAN: " + jan + " — Supabase照会中...", false, true);
+  elResult.style.display = "block";
+  elResult.innerHTML = "<span style='color:#888'>照会中... " + esc(jan) + "</span>";
+
+  if (!hasSupabase()) {
+    elResult.innerHTML = "<span style='color:#f88'>Supabase未設定のため照会できません</span>";
+    return;
+  }
+
+  // 商品の照会と画像の照会を同時に始める（画像が遅くても商品情報は先に出る）
+  const imgPromise = findImageByJans([jan]);
+  const res = await callSupabaseRpc("g4_find_product", { keywords: jan }, "商品検索");
+  if (mySeq !== _scanSeq) return;
+  if (!res || res.ok === false) {
+    elResult.innerHTML = "<span style='color:#f88'>照会失敗：" + esc(res?.error || "不明なエラー") + "</span>";
+    return;
+  }
+  if (!res.found || !res.candidates || !res.candidates.length) {
+    elResult.innerHTML = "<span style='color:#fa8'>商品が見つかりません（JAN: " + esc(jan) + "）</span>";
+    return;
+  }
+
+  const rows = res.candidates.map(c => {
+    const name   = [c["商品名1"], c["商品名2"]].filter(Boolean).join(" ");
+    const jan1   = c["JAN1"] || "—";
+    const jan2   = c["JAN2"] || "—";
+    const wanpal = c["ワンパルコード"] || "—";
+    const code   = c["商品コード"] || "—";
+    return `<div style="margin-bottom:10px;border-bottom:1px solid #333;padding-bottom:8px;">
+      <div class="prod-name">${esc(name)}</div>
+      <div class="prod-row"><span class="prod-label">商品コード　</span>${esc(code)}</div>
+      <div class="prod-row"><span class="prod-label">ワンパルコード　</span>${esc(wanpal)}</div>
+      <div class="prod-row"><span class="prod-label">JAN1　</span>${esc(jan1)}</div>
+      <div class="prod-row"><span class="prod-label">JAN2　</span>${esc(jan2)}</div>
+    </div>`;
+  }).join("");
+  elResult.innerHTML = '<div id="scanImgBox" class="img-box"><span style="color:#888">画像を探しています...</span></div>' + rows;
+  addLog("[スキャン結果] " + res.candidates.map(c => [c["商品名1"], c["商品名2"]].filter(Boolean).join(" ")).join(" / "), false, true);
+
+  // ---- 画像の表示 ----
+  let img = await imgPromise;
+  if (mySeq !== _scanSeq) return;
+  // スキャンしたJANで画像が見つからなかったときだけ、商品マスタのJAN1・JAN2でも探す（最大4件）
+  if (img === null) {
+    const extra = [];
+    res.candidates.forEach(c => {
+      [c["JAN1"], c["JAN2"]].forEach(v => {
+        const t = String(v || "").trim();
+        if (/^\d{13}$/.test(t) && t !== jan && !extra.includes(t)) extra.push(t);
+      });
+    });
+    if (extra.length) {
+      addLog("[画像] スキャンしたJANでは見つからないため、JAN1・JAN2でも探します（" + extra.slice(0, 4).join(", ") + "）", false, true);
+      img = await findImageByJans(extra.slice(0, 4));
+      if (mySeq !== _scanSeq) return;
+    }
+  }
+  const box = document.getElementById("scanImgBox");
+  if (!box) return;
+  if (img && img.error) {
+    box.innerHTML = "<span style='color:#f88'>画像の照会に失敗しました：" + esc(img.error) + "</span>";
+    addLog("エラー：画像の照会に失敗しました。詳細：" + img.error, true);
+  } else if (!img) {
+    box.innerHTML = "<span style='color:#888'>この商品の画像は登録されていません</span>";
+    addLog("[画像] 登録なし（JAN: " + jan + "）", false, true);
+  } else {
+    addLog("[画像] 見つかりました：" + img.file_name + "（" + img.ext + "）。Driveから読み込みます", false, true);
+    showScanImage(box, img);
+  }
+}
+
+// =====================================================================
+// カメラスキャナー（tapirscan）
+// =====================================================================
+let _scanEngine = null;
+let _scanner = null;
+
+// スキャナーの計算用ワーカー。別ファイル（tapir-worker.js）は不要。
+// ブラウザは「同じサイトの中のスクリプト」でしかワーカーを起動できないため、
+// 同じサイト内の小さな入口（blob）から、公式のワーカーを読み込む方式にしている
+function makeTapirWorker() {
+  const src = 'import "' + TAPIR_BASE + 'dist/browser-worker-medium.js";';
+  const url = URL.createObjectURL(new Blob([src], { type: "text/javascript" }));
+  return new Worker(url, { type: "module" });
+}
+
+function explainError(e) {
+  const name = e && e.name ? e.name : "";
+  const code = e && e.code ? e.code : "";
+  const msg  = (e && e.message) ? e.message : String(e);
+  if (name === "NotAllowedError" || name === "SecurityError") return "カメラの使用が許可されていません。ブラウザのカメラ許可を確認してください。詳細：" + msg;
+  if (name === "NotFoundError" || name === "OverconstrainedError") return "使えるカメラが見つかりません。詳細：" + msg;
+  if (name === "NotReadableError") return "カメラが他のアプリで使用中の可能性があります。詳細：" + msg;
+  if (code === "unsupported") return "このブラウザはスキャナーに対応していません（WebAssembly SIMD・モジュールワーカー・OffscreenCanvasが必要です）。詳細：" + msg;
+  return msg;
+}
+
+function resetScanUi() {
+  try { _scanner && _scanner.stop(); } catch (_) {}
+  try { _scanEngine && _scanEngine.dispose(); } catch (_) {}
+  _scanner = null; _scanEngine = null;
+  elVideo.srcObject = null;
+  elVideo.style.display = "none";
+  btnStart.disabled = false;
+  btnStop.disabled = true;
+}
+
+async function startScan() {
+  clearError();
+  if (!hasSupabase()) {
+    showError("エラー：Supabaseの URL と公開キーが未入力です。下の欄に入力してから、もう一度「スキャン開始」を押してください");
+    return;
+  }
+  saveSettings();
+  btnStart.disabled = true;
+  elResult.style.display = "none";
+  elResult.innerHTML = "";
+  initBeep();
+  try {
+    if (!window.isSecureContext || !navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      throw new Error("このページではカメラを使えません。HTTPS（https://〜）のURLで開いているか確認してください");
+    }
+    addLog("スキャナー部品を読み込み中...");
+    const { Scanner }       = await import(TAPIR_BASE + "dist/browser-medium.js");
+    const { CameraScanner } = await import(TAPIR_BASE + "dist/camera.js");
+    _scanEngine = new Scanner({
+      formats: ["EAN13"],
+      wasmBaseUrl: TAPIR_BASE + "wasm/",
+      worker: makeTapirWorker
+    });
+    await _scanEngine.ready;   // 部品の読み込みに失敗したら、ここで日本語のエラーにする
+    addLog("スキャナー部品の読み込み完了。カメラを起動します");
+    _scanner = new CameraScanner(elVideo, _scanEngine, {
+      onDetect: barcode => { handleScanJan(barcode.text); },
+      onError:  e => { showError("スキャナーエラー：" + explainError(e)); resetScanUi(); }
+    });
+    const opened = await _scanner.start();
+    if (opened === false) throw new Error("カメラの起動が取り消されました（画面が隠れていた可能性があります）");
+    elVideo.style.display = "block";
+    btnStop.disabled = false;
+    addLog("スキャン開始。バーコードをカメラにかざしてください");
+  } catch (e) {
+    showError("スキャン開始エラー：" + explainError(e));
+    resetScanUi();
+  }
+}
+
+function stopScan() {
+  resetScanUi();
+  addLog("スキャン停止");
+}
+
+btnStart.addEventListener("click", startScan);
+btnStop.addEventListener("click", stopScan);
+</script>
+</body>
+</html>
