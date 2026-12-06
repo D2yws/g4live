@@ -100,7 +100,6 @@ function addTranscript(who, text) {
   currentLine.textContent += text;
 }
 
-// マイク処理（16kHz・16bit PCMに変換して送る）
 const workletCode = `
 class MicProcessor extends AudioWorkletProcessor {
   constructor() {
@@ -303,7 +302,9 @@ async function start() {
     ws.send(JSON.stringify({
       setup: {
         model: "models/" + MODEL_NAME,
-        responseModalities: ["AUDIO"],
+        generationConfig: {
+          responseModalities: ["AUDIO"]
+        },
         inputAudioTranscription: {},
         outputAudioTranscription: {}
       }
