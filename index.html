@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Gemini 4 Live スマホテスト v1.11</title>
+<title>Gemini 4 Live スマホテスト v1.12</title>
 <style>
   body { font-family: sans-serif; margin: 0; padding: 16px; background: #111; color: #eee; }
   h1 { font-size: 18px; margin: 0 0 12px; }
@@ -26,7 +26,7 @@
 </style>
 </head>
 <body>
-<h1>Gemini 4 Live スマホテスト <span style="font-size:13px;color:#8cf">v1.11</span></h1>
+<h1>Gemini 4 Live スマホテスト <span style="font-size:13px;color:#8cf">v1.12</span></h1>
 
 <label for="key">Gemini APIキー（このスマホの中にだけ保存されます）</label>
 <input type="password" id="key" autocomplete="off" placeholder="AIza...">
@@ -86,24 +86,38 @@ function mkCond(o) {
     gain: 1.0, gate: "none", greetingMute: false, rank: 0, noAdopt: false }, o);
 }
 const DEFAULT_COND = mkCond({ no: 0, name: "既定(v1.7相当)", greetingMute: true });
+// noAdopt: true の設定は、結果を一覧に出すが「採用」には使わない（参考値）
+//  3・4番：iPhoneではマイクの加工設定の差が実際には反映されない（1設定目のマイクを使い回すため）
+//  6番   ：最初の1回だけマイク停止する設定。2・3ターン目は1番と同じ条件で、0回は偶然の可能性が高い
+//  11番  ：ばらつき確認用
 const TEST_CONDS = [
   mkCond({ no: 1,  name: "現行(v1.6相当)", rank: 0 }),
   mkCond({ no: 2,  name: "発話開始の感度を既定に", sens: "default", rank: 0 }),
-  mkCond({ no: 3,  name: "ブラウザ音声加工をすべてOFF", aec: false, ns: false, agc: false, rank: 1 }),
-  mkCond({ no: 4,  name: "エコー除去のみON", aec: true, ns: false, agc: false, rank: 1 }),
+  mkCond({ no: 3,  name: "ブラウザ音声加工をすべてOFF", aec: false, ns: false, agc: false, rank: 1, noAdopt: true }),
+  mkCond({ no: 4,  name: "エコー除去のみON", aec: true, ns: false, agc: false, rank: 1, noAdopt: true }),
   mkCond({ no: 5,  name: "AI音量40%", gain: 0.4, rank: 2 }),
-  mkCond({ no: 6,  name: "最初の1回だけマイク停止(v1.7)", greetingMute: true, rank: 3 }),
+  mkCond({ no: 6,  name: "最初の1回だけマイク停止(v1.7)", greetingMute: true, rank: 3, noAdopt: true }),
   mkCond({ no: 7,  name: "レベルゲート", gate: "level", rank: 4 }),
   mkCond({ no: 8,  name: "AI音量40%+レベルゲート", gain: 0.4, gate: "level", rank: 5 }),
   mkCond({ no: 9,  name: "割り込み無効(NO_INTERRUPTION)", handling: "NO_INTERRUPTION", rank: 6 }),
   mkCond({ no: 10, name: "AI再生中はマイク無音(対照実験)", gate: "silence", rank: 9 }),
   mkCond({ no: 11, name: "現行の再テスト(ばらつき確認)", rank: 0, noAdopt: true })
 ];
+// 採用に使えない設定の番号（TEST_CONDSのnoAdoptと同じ）
+const NO_ADOPT_NOS = TEST_CONDS.filter(c => c.noAdopt).map(c => c.no);
+
 function loadAdoptedCond() {
   try {
     const raw = localStorage.getItem(COND_STORAGE);
     if (!raw) return null;
-    return mkCond(JSON.parse(raw));
+    const c = mkCond(JSON.parse(raw));
+    // v1.11までに誤って保存された「採用に使えない設定」は、7番（レベルゲート）に差し替える
+    if (NO_ADOPT_NOS.includes(c.no)) {
+      const c7 = TEST_CONDS.find(x => x.no === 7);
+      try { localStorage.setItem(COND_STORAGE, JSON.stringify(c7)); } catch (e2) {}
+      return c7;
+    }
+    return c;
   } catch (e) { return null; }
 }
 
@@ -167,7 +181,7 @@ const TOOL_DECLARATIONS = [
 // =====================================================================
 // 状態変数
 // =====================================================================
-const APP_VERSION = "v1.11";
+const APP_VERSION = "v1.12";
 
 // --- 音声（テスト全体を通して使い回す。ボタンタップ時に1回だけ初期化） ---
 let ctx = null;         // AudioContext（1度作ったらテスト終了まで閉じない）
@@ -322,7 +336,8 @@ async function initAudio() {
 
   // --- マイク（設定はv1.8と同様：1設定目の設定で固定して取得） ---
   // ※ aec/ns/agc はセッションごとに変えられないため、テスト設定1番（現行）の設定で1回取得して使い回す
-  // ※ 3番・4番の「加工OFF」「エコー除去のみ」の差は、実機では取得済みのトラックに反映されない場合があることをレポートに記録する
+  // ※ 3番・4番の「加工OFF」「エコー除去のみ」の差は、実機では取得済みのトラックに反映されない場合があるため、
+  //    v1.12から3番・4番は採用の対象外（結果は参考値）にしている
   if (!micStream) {
     const firstCond = TEST_CONDS[0]; // aec:true, ns:true, agc:true
     micStream = await navigator.mediaDevices.getUserMedia({
@@ -838,6 +853,10 @@ function sumInterrupts(rec) {
   return n;
 }
 
+// 採用ロジック：
+//  ・noAdopt の設定（3・4・6・11番）は採用しない（参考値）
+//  ・割り込み0回・全ターンで音声あり・エラーなしの設定の中から、rank が小さい（影響が小さい）ものを選ぶ
+//  ・1番（現行）は、11番（再テスト）でも0回だったときだけ候補に残す
 function pickAdopted(recs) {
   const repeat   = recs.find(r => r.cond.no === 11);
   const repeatOk = !!repeat && !repeat.error && sumInterrupts(repeat) === 0;
@@ -868,14 +887,16 @@ function buildReport(recs, adopted) {
   L.push("端末：" + navigator.userAgent.slice(0, 120));
   L.push(envInfo);
   L.push("注意：aec/ns/agc はテスト全体で1設定目（aec=true,ns=true,agc=true）のマイクを使い回しています。");
-  L.push("　　　3番・4番の実際の効果は「実際のマイク設定」欄で確認してください（iPhoneでは変化しない場合があります）。");
+  L.push("　　　そのため3番・4番は設定差が実際には効かない場合があり、採用の対象外（参考値）にしています。");
+  L.push("　　　6番（最初の1回だけマイク停止）・11番（再テスト）も、採用の対象外です。");
   L.push("方法：イヤホンなし・ユーザー無言。各設定でAIに約7秒の読み上げを" + TEST_TURNS + "回。無言なのに出た割込=AIの声の回り込みによる誤検出");
   L.push("画面が隠れた回数：" + (testRun ? testRun.hiddenCount : 0));
   L.push("");
   L.push("■ 一覧（割込数 ターン別／合計｜再生中マイク最大）");
   for (const r of recs) {
     const mx = Math.max(0, ...r.turns.filter(t => !t.muted).map(t => t.echoMax));
-    L.push(r.cond.no + ". " + r.cond.name + "｜割込 " + r.turns.map(t => t.interrupts + (t.muted ? "(停止中)" : "")).join("/") +
+    L.push(r.cond.no + ". " + r.cond.name + (r.cond.noAdopt ? "【参考値・採用対象外】" : "") +
+      "｜割込 " + r.turns.map(t => t.interrupts + (t.muted ? "(停止中)" : "")).join("/") +
       "｜計" + sumInterrupts(r) + "｜最大" + pct(mx) + (r.error ? "｜★" + r.error : ""));
   }
   L.push("");
@@ -886,8 +907,8 @@ function buildReport(recs, adopted) {
   }
   L.push("");
   L.push("■ 採用結果");
-  L.push(adopted ? ("通常モードに採用：" + adopted.no + ". " + adopted.name + "（割込0回で最も影響が小さい設定）")
-                 : "割込0回の設定がなかったため、採用なし（通常モードは変更しません）");
+  L.push(adopted ? ("通常モードに採用：" + adopted.no + ". " + adopted.name + "（採用対象のうち、割込0回で最も影響が小さい設定）")
+                 : "採用対象で割込0回の設定がなかったため、採用なし（通常モードは変更しません）");
   return L.join("\n");
 }
 
