@@ -29,7 +29,13 @@
 <label for="key">Gemini APIキー（このスマホの中にだけ保存されます）</label>
 <input type="password" id="key" autocomplete="off" placeholder="AIza...">
 
-<label for="gas">スプシ連携のURL（GASのウェブアプリURL。空なら連携なし）</label>
+<label for="sburl">Supabaseのプロジェクト URL（商品検索用）</label>
+<input type="text" id="sburl" autocomplete="off" placeholder="https://xxxx.supabase.co">
+
+<label for="sbkey">Supabaseの公開キー（publishable key。商品検索用）</label>
+<input type="password" id="sbkey" autocomplete="off" placeholder="sb_publishable_...">
+
+<label for="gas">スプシ連携のURL（GASのウェブアプリURL。メモの保存・検索用）</label>
 <input type="text" id="gas" autocomplete="off" placeholder="https://script.google.com/macros/s/.../exec">
 
 <label for="tok">スプシ連携の合言葉（GASの初期設定で表示されたもの）</label>
@@ -54,6 +60,8 @@ const RECV_RATE = 24000;
 const KEY_STORAGE = "gemini4live_api_key";
 const GAS_STORAGE = "gemini4live_gas_url";
 const TOK_STORAGE = "gemini4live_gas_token";
+const SBURL_STORAGE = "gemini4live_sb_url";
+const SBKEY_STORAGE = "gemini4live_sb_key";
 const GAS_TIMEOUT_MS = 20000;
 
 const SYSTEM_PROMPT = [
@@ -61,12 +69,12 @@ const SYSTEM_PROMPT = [
   "",
   "■ 物を置いた・移した場所を言われたとき（例：「ちいかわハンカチを2階に避難した」）",
   "1. find_product で商品を探す（keywords は聞こえた商品名をスペース区切りで渡す。例：「ちいかわ ハンカチ」）",
-  "2. save_memo で保存する（label は呼び名、codes は find_product が返した code をそのまま全部、location は場所、utterance はユーザーの発言そのまま）",
+  "2. save_memo で保存する（label は呼び名、codes は find_product が返した「商品コード」をそのまま全部、location は場所、utterance はユーザーの発言そのまま）",
   "3. 「ちいかわハンカチを2階で記録しました」のように1文で返す",
   "",
   "■ 物の場所を聞かれたとき（例：「ちいかわハンカチ在庫がない。どこに置いた？」）",
   "1. find_product で商品を探す",
-  "2. find_memo で履歴を調べる（codes に find_product の code、keywords に呼び名）",
+  "2. find_memo で履歴を調べる（codes に find_product の商品コード、keywords に呼び名）",
   "3. 一番新しい記録の場所を「2階にあるよ」のように答える。記録がなければ「記録がありません」と答える。推測で場所を答えない",
   "",
   "■ 注意",
@@ -79,7 +87,7 @@ const SYSTEM_PROMPT = [
 const TOOL_DECLARATIONS = [
   {
     name: "find_product",
-    description: "商品マスタ（al_shohin）から、聞こえた商品名に近い商品の候補を探す。表記ゆれ（ひらがな・カタカナ・半角）は自動で吸収される。",
+    description: "商品マスタから、聞こえた商品名に近い商品の候補を探す。結果の candidates に商品コード・商品名1・商品名2が入る。表記ゆれ（ひらがな・カタカナ・半角）は自動で吸収される。",
     parameters: {
       type: "OBJECT",
       properties: {
@@ -128,6 +136,8 @@ let lastSpeaker = null;
 let currentLine = null;
 
 const elKey = document.getElementById("key");
+const elSbUrl = document.getElementById("sburl");
+const elSbKey = document.getElementById("sbkey");
 const elGas = document.getElementById("gas");
 const elTok = document.getElementById("tok");
 const elStart = document.getElementById("btnStart");
@@ -140,6 +150,10 @@ const elLog = document.getElementById("log");
 try {
   const saved = localStorage.getItem(KEY_STORAGE);
   if (saved) elKey.value = saved;
+  const savedSbUrl = localStorage.getItem(SBURL_STORAGE);
+  if (savedSbUrl) elSbUrl.value = savedSbUrl;
+  const savedSbKey = localStorage.getItem(SBKEY_STORAGE);
+  if (savedSbKey) elSbKey.value = savedSbKey;
   const savedGas = localStorage.getItem(GAS_STORAGE);
   if (savedGas) elGas.value = savedGas;
   const savedTok = localStorage.getItem(TOK_STORAGE);
@@ -261,6 +275,47 @@ function stopPlayback() {
   nextPlayTime = 0;
 }
 
+// ---- 商品検索：Supabase の関数 g4_find_product を直接呼ぶ。失敗しても再試行しない（1回だけ） ----
+async function callSupabaseFind(args) {
+  const base = elSbUrl.value.trim().replace(/\/+$/, "");
+  const key = elSbKey.value.trim();
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), GAS_TIMEOUT_MS);
+  const started = Date.now();
+  try {
+    addSys("商品検索（Supabase）：g4_find_product を呼び出し中...", false, true);
+    const headers = { "Content-Type": "application/json", "apikey": key };
+    if (key.startsWith("eyJ")) headers["Authorization"] = "Bearer " + key; // 旧形式(JWT)の鍵のときだけ付ける
+    const res = await fetch(base + "/rest/v1/rpc/g4_find_product", {
+      method: "POST",
+      headers: headers,
+      body: JSON.stringify({ keywords: String((args && args.keywords) || "") }),
+      signal: ctrl.signal
+    });
+    const sec = ((Date.now() - started) / 1000).toFixed(2);
+    addSys("商品検索（Supabase）：レスポンス受信 ステータス=" + res.status + "／" + sec + "秒", false, true);
+    const text = await res.text();
+    let data;
+    try {
+      data = JSON.parse(text);
+    } catch (e) {
+      return { ok: false, error: "商品検索の返事を読み取れませんでした。返事の先頭：" + text.slice(0, 120) };
+    }
+    if (!res.ok) {
+      const msg = (data && (data.message || data.hint || data.error)) || text.slice(0, 120);
+      return { ok: false, error: "商品検索が失敗しました（ステータス" + res.status + "）：" + msg };
+    }
+    return data;
+  } catch (e) {
+    if (e && e.name === "AbortError") {
+      return { ok: false, error: "商品検索が" + (GAS_TIMEOUT_MS / 1000) + "秒以内に終わりませんでした" };
+    }
+    return { ok: false, error: "商品検索に接続できませんでした。URLと通信状態を確認してください。詳細：" + e };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 // ---- スプシ連携（GAS）呼び出し。失敗しても再試行しない（1回だけ） ----
 async function callGas(action, args) {
   const gasUrl = elGas.value.trim();
@@ -298,6 +353,10 @@ async function callGas(action, args) {
   }
 }
 
+function hasSupabase() {
+  return !!(elSbUrl.value.trim() && elSbKey.value.trim());
+}
+
 async function handleToolCall(toolCall) {
   const calls = toolCall.functionCalls || [];
   const responses = [];
@@ -305,7 +364,10 @@ async function handleToolCall(toolCall) {
     const argsText = JSON.stringify(fc.args || {});
     addSys("[ツール呼び出し] " + fc.name + " " + argsText, false, true);
     let result;
-    if (fc.name === "find_product" || fc.name === "save_memo" || fc.name === "find_memo") {
+    if (fc.name === "find_product" && hasSupabase()) {
+      result = await callSupabaseFind(fc.args || {});
+    } else if (fc.name === "find_product" || fc.name === "save_memo" || fc.name === "find_memo") {
+      if (fc.name === "find_product") addSys("Supabase未入力のため、商品検索はスプシ連携（GAS）で行います", false, true);
       result = await callGas(fc.name, fc.args || {});
     } else {
       result = { ok: false, error: "未対応のツールです：" + fc.name };
@@ -386,7 +448,8 @@ async function start() {
   }
 
   const useSheet = !!(elGas.value.trim() && elTok.value.trim());
-  addSys(useSheet ? "スプシ連携：あり" : "スプシ連携：なし（URLと合言葉が未入力）");
+  const useSb = hasSupabase();
+  addSys("スプシ連携（メモ）：" + (useSheet ? "あり" : "なし") + "／商品検索：" + (useSb ? "Supabase" : (useSheet ? "スプシ(GAS)" : "なし")));
 
   elStart.disabled = true;
   setStatus("接続準備中...");
@@ -435,6 +498,8 @@ async function start() {
 
   try {
     localStorage.setItem(KEY_STORAGE, apiKey);
+    localStorage.setItem(SBURL_STORAGE, elSbUrl.value.trim());
+    localStorage.setItem(SBKEY_STORAGE, elSbKey.value.trim());
     localStorage.setItem(GAS_STORAGE, elGas.value.trim());
     localStorage.setItem(TOK_STORAGE, elTok.value.trim());
   } catch (e) {}
@@ -453,7 +518,7 @@ async function start() {
       inputAudioTranscription: {},
       outputAudioTranscription: {}
     };
-    if (useSheet) {
+    if (useSheet || useSb) {
       setup.systemInstruction = { parts: [{ text: SYSTEM_PROMPT }] };
       setup.tools = [{ functionDeclarations: TOOL_DECLARATIONS }];
     }
@@ -488,10 +553,14 @@ elStop.addEventListener("click", () => { addSys("切断します"); cleanup(); }
 elClear.addEventListener("click", () => {
   try {
     localStorage.removeItem(KEY_STORAGE);
+    localStorage.removeItem(SBURL_STORAGE);
+    localStorage.removeItem(SBKEY_STORAGE);
     localStorage.removeItem(GAS_STORAGE);
     localStorage.removeItem(TOK_STORAGE);
   } catch (e) {}
   elKey.value = "";
+  elSbUrl.value = "";
+  elSbKey.value = "";
   elGas.value = "";
   elTok.value = "";
   addSys("保存したキー・URL・合言葉を消しました");
