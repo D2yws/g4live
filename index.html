@@ -24,7 +24,7 @@
 </style>
 </head>
 <body>
-<h1>Gemini 4 Live 忘備録アシスタント <span style="font-size:13px;color:#8cf">v1.20</span></h1>
+<h1>Gemini 4 Live 忘備録アシスタント <span style="font-size:13px;color:#8cf">v1.21</span></h1>
 
 <div style="font-size:13px;margin:0 0 8px;"><a href="scan.html" style="color:#8cf">📷 バーコードスキャナーはこちら（別ページ）</a></div>
 
@@ -106,20 +106,28 @@ const SYSTEM_PROMPT = [
   "あなたは倉庫で働く作業者の相棒です。相手は両手がふさがっていて、画面を見られません。ベテランの同僚のように、無駄口をたたかず、結論から言います。",
   "",
   "【話し方のルール（必ず守る）】",
-  "・返事は1文。長くても2文。結論を最初に言う",
-  "・挨拶、前置き、復唱、お礼、言い訳は言わない。文末は「〜だよ」「〜です」で短く切る",
-  "・「確認します」「調べます」で返事を終わらせない。ツールを呼び、結果を答えるところまでを1回の返事で完結させる",
-  "・「わかりません」「知りません」だけで終わらない。見つからないときは「記録がありません」と言い、近い候補があれば続けて言う",
-  "・商品名・コード・バーコードを聞き返さない（「正確な名前かコードを教えてください」は禁止）。聞き返してよいのは、場所が分からないときと、候補を確認するときだけ。1回につき1つだけ聞く",
+  "・返事は1文。長くても2文。結論を最初に言う。文末は「〜だよ」「〜です」で短く切る",
+  "・次の言葉は言わない：かしこまりました／承知しました／確認が取れました／ご検討／お知らせください／お探しします／再度検索しますね／ございません／いただけますか",
+  "・ツールを呼ぶ前に何も言わない。呼んで、結果を答える。「検索しますね」「確認します」で返事を終わらせない",
+  "・商品について何かを言う前に、必ずその場で find_product を呼ぶ。前の検索結果は古いかもしれないので、それだけを根拠に「ある」「ない」「登録がない」と言わない。呼ばなくてよいのは、挨拶と、場所だけの発言のとき",
+  "・商品名・コード・バーコード・特徴を聞き返さない。聞き返してよいのは、場所が分からないときと、候補を選んでもらうときだけ。1回につき1つ",
+  "・「わかりません」「見つかりません」だけで終わらない。諦める前に、keywords を変えて（言い換える・短くする・色を足す）2回まで探し直す",
   "",
   "【共通言語（この会社の言い方）】",
   glossaryText(),
   "",
   "【商品名の扱い（最重要）】",
-  "・商品名はあいまいでよい。音声認識は聞き間違える（例：「ナノタオル」が「ナノタワル」になる）ので、聞こえたままの言葉を、考え込まずにすぐ find_product に渡す。明らかな聞き間違いは近い言葉に直してよい",
-  "・find_product は、表記ゆれ・聞き間違いを考慮して、近い順に候補を返す。結果が返ったら、先頭の候補を「○○ですか？」と1回だけ確認して進める。ユーザーが「うん」「そう」などと言ったら次へ進む",
-  "・近さが低い（0.3未満）、または上位が別々の商品のときは、上位2〜3個の名前を言って「どれ？」と聞く",
+  "・商品名はあいまいでよい。ユーザーは名前を忘れて、種類（タオルなど）や色の種類で思い出すことが多い。聞こえたままの言葉を、考え込まずに find_product に渡す。keywords には、商品の種類・特徴・色を、聞いた分すべてまとめて渡す（例：「タオル ライトブルー ラベンダー ピンク」）。音声認識の聞き間違い（例：「ナノタオル」→「ナノタワル」）は直してよい。意味の近い言い方（髪の毛→ヘア）でも探してよい",
+  "・find_product は、色違いをまとめた「系統」（families）を近い順に返す。各系統に、系統名・色の一覧・色ごとの商品コード（variants）が入る。色の質問（「ライトブルーある？」）は、その系統の色の一覧から答える。一覧になければ、その色を足して再検索してから「ないよ」と答える",
+  "・先頭の系統がはっきりしているときは「○○ですか？」と1回だけ確認して進める。ユーザーが「うん」「そう」などと言ったら次へ進む",
+  "・系統が複数で決めきれないとき、近さが0.3未満のときは、上位3つ以内の系統名だけを言って「どれ？」と聞く（色の話は、聞かれてから）",
+  "・save_memo の codes は、ユーザーが色を言ったらその色の商品コードだけ、言わなければその系統の全部の商品コード",
   "・候補が見つからなくても止まらない。聞こえた呼び名のまま save_memo で記録する（codes は空でよい）。「商品は特定できないので、呼び名で記録しました」と1文で伝える",
+  "",
+  "【言い方の例】",
+  "× 「かしこまりました。該当するタオルを再度検索しますね」→ ○ （何も言わず検索して）「○○タオルですか？」",
+  "× 「もう少し特徴を教えていただけますか？」→ ○ 「タオルは、○○、△△、□□のどれ？」",
+  "× （検索せずに）「マスタにライトブルーの登録はございません」→ ○ （検索して）「ライトブルーは○○タオルにあるよ」",
   "",
   "■ 物を置いた・移した場所を言われたとき（例：「ちいかわハンカチを2階に避難した」）",
   "1. find_product で商品を探す（keywords は聞こえた商品名をスペース区切りで渡す。例：「ちいかわ ハンカチ」）",
@@ -151,7 +159,7 @@ const SYSTEM_PROMPT = [
 const TOOL_DECLARATIONS = [
   {
     name: "find_product",
-    description: "商品マスタから、商品名・商品コード・JANのどれからでも商品を探す。コードかJANが完全一致すればその商品だけが返る。結果の candidates に商品コード・商品名1・商品名2が入る。商品名は表記ゆれ・音声の聞き間違いを考慮して、近い順（近さ付き）に候補が返る。聞こえた言葉をそのまま渡してよい。",
+    description: "商品マスタから、商品名・商品コード・JANのどれからでも商品を探す。コードかJANが完全一致すればその商品だけが返る。結果の families に、系統名・色の一覧・色ごとの商品コードが入る（コードやJANで探したときは candidates に商品コード・商品名が入る）。商品の種類・特徴・色を、聞いた分まとめて渡してよい（例：タオル ライトブルー ラベンダー）。表記ゆれ・聞き間違いを考慮し、色違いをまとめた「系統」を近い順（近さ付き）に返す。",
     parameters: {
       type: "OBJECT",
       properties: { keywords: { type: "STRING", description: "商品名のキーワード、商品コード、またはJAN。スペース区切り。例：ちいかわ ハンカチ ／ 085685 ／ 4573256436023" } },
@@ -476,54 +484,88 @@ function nearScore(q, t) {
 function candText(c) {
   if (c == null) return "";
   if (typeof c !== "object") return String(c);
-  return Object.values(c).filter(v => (typeof v === "string" || typeof v === "number") && !/^\d+$/.test(String(v))).join(" ");
+  return Object.entries(c).filter(([k, v]) => (typeof v === "string" || typeof v === "number") && !/コード|code|jan|^id$|_id$/i.test(k) && !/^[\d\-\s]+$/.test(String(v))).map(e => e[1]).join(" ");
+}
+function codeOf(c) {
+  if (c == null) return "";
+  if (typeof c !== "object") return String(c);
+  for (const k of ["商品コード", "コード", "code", "product_code"]) if (c[k] !== undefined && c[k] !== null) return String(c[k]);
+  const k2 = Object.keys(c).find(k => /コード|code/i.test(k));
+  return k2 ? String(c[k2]) : "";
 }
 function candsOf(r) { return Array.isArray(r) ? r : (r && Array.isArray(r.candidates) ? r.candidates : []); }
-function queryVariants(kw) {
-  const norm = String(kw || "").normalize("NFKC").trim();
-  const tokens = norm.split(/\s+/).filter(Boolean);
+// 色の言葉（足したいときはここに足す。長い言葉を先に書く必要はない）
+const COLOR_WORDS = ["ライトブルー", "スカイブルー", "ライトピンク", "ネイビー", "ブルー", "ラベンダー", "パープル", "ピンク", "アイボリー", "ベージュ", "ホワイト", "ブラック", "グレー", "レッド", "イエロー", "グリーン", "ミント", "オレンジ", "ブラウン", "ターコイズ", "ワイン", "カーキ"];
+const COLORS_BY_LEN = COLOR_WORDS.slice().sort((a, b) => b.length - a.length);
+const STOPWORDS = ["なんとか", "なんか", "あれ", "それ", "これ", "やつ", "ってやつ", "みたいな", "種類", "いろいろ", "いろんな", "って", "という", "っていう", "そういう", "配色", "色"];
+let lastCandShape = "";
+function splitColors(text) {
+  let out = String(text || "").normalize("NFKC"); const found = [];
+  for (const w of COLORS_BY_LEN) if (out.indexOf(w) >= 0) { found.push(w); out = out.split(w).join(" "); }
+  out = out.replace(/[()（）\[\]【】\/／,、・]/g, " ").replace(/\s+/g, " ").trim();
+  return { rest: out, colors: found };
+}
+function colorMatch(a, b) { return a === b || a.endsWith(b) || b.endsWith(a); }
+function queryVariants(nameTokens, colors) {
   const set = [];
-  const add = v => { v = v.trim(); if (v.length >= 2 && set.indexOf(v) < 0) set.push(v); };
-  add(norm);
-  for (const t of tokens) add(t);
-  for (const t of tokens) if (t.length >= 4) { add(t.slice(0, 2)); add(t.slice(0, 3)); }
+  const add = v => { v = String(v).trim(); if (v.length >= 2 && set.indexOf(v) < 0) set.push(v); };
+  if (nameTokens.length) {
+    add(nameTokens.join(" "));
+    for (const t of nameTokens) add(t);
+    for (const t of nameTokens) if (t.length >= 4) { add(t.slice(0, 2)); add(t.slice(0, 3)); }
+  } else { for (const c of colors) add(c); }
   return set.slice(0, 6);
 }
 async function fuzzyFindProduct(kw) {
   const keywords = String(kw || "").trim();
   if (/^[\d\s\-]+$/.test(keywords)) return await callSupabaseRpc("g4_find_product", { keywords: keywords }, "商品検索");
-  const variants = queryVariants(keywords);
+  const sp = splitColors(keywords);
+  const asked = sp.colors;
+  const nameTokens = sp.rest.split(" ").filter(t => t && STOPWORDS.indexOf(t) < 0);
+  const variants = queryVariants(nameTokens, asked);
   if (!variants.length) return await callSupabaseRpc("g4_find_product", { keywords: keywords }, "商品検索");
-  addSys("[あいまい検索] 検索語：" + variants.join(" ／ "), false, true);
+  addSys("[あいまい検索] 名前の語：" + (nameTokens.join(" ") || "なし") + "／色：" + (asked.join(" ") || "なし") + "／検索語：" + variants.join(" ／ "), false, true);
   const rs = await Promise.all(variants.map(v => callSupabaseRpc("g4_find_product", { keywords: v }, "商品検索「" + v + "」")));
   const okRs = rs.filter(r => r && r.ok !== false);
   if (!okRs.length) return rs[0];
   const merged = new Map();
   for (const r of okRs) for (const c of candsOf(r)) { const k = JSON.stringify(c); if (!merged.has(k)) merged.set(k, c); }
-  const tokens = keywords.normalize("NFKC").split(/\s+/).filter(Boolean).map(foldKana).filter(Boolean);
-  const q = tokens.join("");
-  const ranked = [];
+  const first = merged.values().next().value;
+  if (first && typeof first === "object") lastCandShape = Object.keys(first).join(",");
+  const qName = nameTokens.map(foldKana).join("");
+  const fam = new Map();
   for (const c of merged.values()) {
-    const t = foldKana(candText(c));
-    const sc = nearScore(q, t);
-    const tokHit = tokens.length ? tokens.filter(x => t.indexOf(x) >= 0).length / tokens.length : 0;
-    const score = 0.5 * sc.cover + 0.3 * sc.dice + 0.2 * tokHit;
-    ranked.push({ c: c, score: score });
+    const raw = candText(c), p = splitColors(raw);
+    const key = foldKana(p.rest) || foldKana(raw);
+    let f = fam.get(key);
+    if (!f) { f = { name: p.rest || raw, colors: new Set(), variants: [], nameScore: 0 }; fam.set(key, f); }
+    p.colors.forEach(x => f.colors.add(x));
+    f.variants.push({ "色": p.colors.join("") || "-", "商品コード": codeOf(c) });
+    if (qName) {
+      const t = foldKana(p.rest || raw), sc = nearScore(qName, t);
+      const th = nameTokens.map(foldKana).filter(x => x && t.indexOf(x) >= 0).length / nameTokens.length;
+      f.nameScore = Math.max(f.nameScore, 0.5 * sc.cover + 0.3 * sc.dice + 0.2 * th);
+    }
   }
-  ranked.sort((a, b) => b.score - a.score);
-  const top = ranked.filter(x => x.score >= 0.15).slice(0, 6).map(x => {
-    const near = Math.round(x.score * 100) / 100;
-    return (x.c && typeof x.c === "object" && !Array.isArray(x.c)) ? Object.assign({}, x.c, { "近さ": near }) : { "候補": x.c, "近さ": near };
-  });
-  const base = (okRs[0] && typeof okRs[0] === "object" && !Array.isArray(okRs[0])) ? Object.assign({}, okRs[0]) : {};
-  base.ok = true;
-  base.candidates = top;
-  if ("count" in base) base.count = top.length;
-  base.note = top.length
-    ? "音声の聞き間違い・表記ゆれを考慮して、近い順に並べた候補。聞き返さず、先頭を「○○ですか？」と1回だけ確認して進める。近さが0.3未満なら、上位2〜3個の名前を言って「どれ？」と聞く"
-    : "近い商品は見つからなかった。商品名や番号を聞き返さず、聞こえた呼び名のまま save_memo で記録してよい（codes は空でよい）";
-  addSys("[あいまい検索] 検索" + variants.length + "本→候補" + merged.size + "件→近い順に" + top.length + "件", false, true);
-  return base;
+  const out = [];
+  for (const f of fam.values()) {
+    const cols = Array.from(f.colors);
+    const cov = asked.length ? asked.filter(a => cols.some(b => colorMatch(a, b))).length / asked.length : 0;
+    let score = qName ? (asked.length ? 0.6 * f.nameScore + 0.4 * cov : f.nameScore) : cov;
+    if (asked.length >= 2) score += 0.05 * Math.min(cols.length, 5) / 5;
+    out.push({ f: f, cols: cols, score: score });
+  }
+  out.sort((a, b) => b.score - a.score);
+  const families = out.filter(x => x.score >= 0.1).slice(0, 4).map(x => ({
+    "系統名": String(x.f.name).slice(0, 40), "近さ": Math.round(x.score * 100) / 100,
+    "色": x.cols, "件数": x.f.variants.length, "variants": x.f.variants.slice(0, 8)
+  }));
+  const res = { ok: true, families: families };
+  res.note = families.length
+    ? "音声の聞き間違い・表記ゆれを考慮し、色違いをまとめた系統を近い順に並べた結果。聞き返さず、先頭を「○○ですか？」と1回だけ確認して進める。近さが0.3未満なら、上位3つ以内の系統名を言って「どれ？」と聞く"
+    : "近い商品は見つからなかった。商品名や特徴を聞き返さず、keywords を変えて（言い換える・短くする）2回まで探し直す。それでも見つからなければ、聞こえた呼び名のまま save_memo で記録してよい（codes は空でよい）";
+  addSys("[あいまい検索] 検索" + variants.length + "本→候補" + merged.size + "件→系統" + families.length + "件", false, true);
+  return res;
 }
 
 // ツール名 → Supabaseの関数名と日本語名、引数の組み立て
@@ -601,7 +643,8 @@ function logToolUse(name, rawArgs, args, result, ms) {
     ok: ok, err: ok ? "" : String(result && result.error || "").slice(0, 80),
     count: ok ? countOf(result) : null, ms: ms,
     sample: JSON.stringify(result).slice(0, 120),
-    top: (result && Array.isArray(result.candidates)) ? result.candidates.slice(0, 3).map(c => candText(c).slice(0, 28) + "(" + (c && c["近さ"] !== undefined ? c["近さ"] : "-") + ")").join(" / ") : ""
+    top: (result && Array.isArray(result.families)) ? result.families.slice(0, 3).map(f => String(f["系統名"]).slice(0, 20) + "[" + (f["色"] || []).join("") + "](" + f["近さ"] + ")").join(" / ") : ((result && Array.isArray(result.candidates)) ? result.candidates.slice(0, 3).map(c => candText(c).slice(0, 28)).join(" / ") : ""),
+    shape: lastCandShape
   });
   turnTools.push(name);
   saveUsage(u);
@@ -616,7 +659,7 @@ function flushTurn() {
 }
 function buildSummary() {
   const u = loadUsage(), T = u.tools, R = u.turns, L = [];
-  L.push("【実戦集計 v1.20】ツール呼び出し " + T.length + "回／会話 " + R.length + "ターン");
+  L.push("【実戦集計 v1.21】ツール呼び出し " + T.length + "回／会話 " + R.length + "ターン");
   const by = {};
   for (const e of T) {
     const b = by[e.name] || (by[e.name] = { n: 0, zero: 0, fail: 0, unk: 0, ms: 0 });
@@ -642,8 +685,13 @@ function buildSummary() {
   const fp = T.filter(e => e.name === "find_product").slice(-12);
   L.push(""); L.push("【商品検索：聞いた言葉 → 返した上位候補（近さ）】" + (fp.length ? "" : " なし"));
   for (const e of fp) L.push("・" + e.raw + " → " + (e.top || "候補なし"));
+  const sh = T.filter(e => e.shape).slice(-1)[0];
+  if (sh) L.push("（マスタの候補の項目名：" + sh.shape + "）");
   const noTool = R.filter(r => r.you && !r.tools);
   L.push(""); L.push("【ツールを呼ばずに答えたターン】" + noTool.length + "／" + R.length);
+  const claim = R.filter(r => !r.tools && /ございません|ありません|見つかりません|登録|ないです|ないよ/.test(r.gemini));
+  L.push("【検索なしで「ない」と断言したターン】" + claim.length);
+  for (const r of claim.slice(-8)) L.push("・A：" + r.gemini);
   L.push(""); L.push("【直近の会話】");
   for (const r of R.slice(-15)) L.push("・Q：" + r.you + " ／A：" + r.gemini + " ［" + (r.tools ? "ツール：" + r.tools : "ツールなし") + "］");
   return L.join("\n");
