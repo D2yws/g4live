@@ -21,10 +21,28 @@
   .sys { color: #999; font-size: 12px; }
   .tool { color: #c9f; font-size: 12px; }
   .err { color: #f88; }
+  /* バーコードスキャナー */
+  #scanSection { border: 1px solid #333; border-radius: 8px; padding: 12px; margin: 12px 0; }
+  #scanSection h2 { font-size: 14px; margin: 0 0 8px; color: #aaa; }
+  #scanVideo { display: none; width: 100%; max-height: 36vh; object-fit: cover; border-radius: 6px; background: #000; margin: 8px 0; }
+  #scanResult { margin-top: 8px; padding: 10px; background: #1a1a2e; border-radius: 6px; font-size: 13px; line-height: 1.8; display: none; }
+  #scanResult .prod-name { font-size: 16px; font-weight: bold; color: #fc9; }
+  #scanResult .prod-row { color: #ccc; }
+  #scanResult .prod-label { color: #888; font-size: 12px; }
 </style>
 </head>
 <body>
-<h1>Gemini 4 Live 忘備録アシスタント <span style="font-size:13px;color:#8cf">v1.15</span></h1>
+<h1>Gemini 4 Live 忘備録アシスタント <span style="font-size:13px;color:#8cf">v1.16</span></h1>
+
+<div id="scanSection">
+  <h2>📷 バーコードスキャナー（JAN照会）</h2>
+  <div class="row" style="margin:0 0 8px;">
+    <button id="btnScanStart" class="sub">スキャン開始</button>
+    <button id="btnScanStop" class="sub" disabled>スキャン停止</button>
+  </div>
+  <video id="scanVideo" autoplay muted playsinline></video>
+  <div id="scanResult"></div>
+</div>
 
 <label for="key">Gemini APIキー（このスマホの中にだけ保存されます）</label>
 <input type="password" id="key" autocomplete="off" placeholder="AIza...">
@@ -641,6 +659,118 @@ elClear.addEventListener("click", () => {
   elKey.value = ""; elSbUrl.value = ""; elSbKey.value = ""; elGas.value = ""; elTok.value = "";
   addSys("保存したキー・URL・合言葉を消しました");
 });
+
+// =====================================================================
+// バーコードスキャナー（Tapirscan カメラスキャン）
+// =====================================================================
+const elScanVideo  = document.getElementById("scanVideo");
+const elScanResult = document.getElementById("scanResult");
+const btnScanStart = document.getElementById("btnScanStart");
+const btnScanStop  = document.getElementById("btnScanStop");
+
+let _scanEngine = null;
+let _scanner    = null;
+let _lastScanJan = null;
+let _lastScanTime = 0;
+
+function _beep() {
+  try {
+    const c = new (window.AudioContext || window.webkitAudioContext)();
+    const o = c.createOscillator(), g = c.createGain();
+    o.type = "sine"; o.frequency.value = 1760;
+    g.gain.setValueAtTime(0.25, c.currentTime);
+    g.gain.exponentialRampToValueAtTime(0.01, c.currentTime + 0.12);
+    o.connect(g); g.connect(c.destination);
+    o.start(); o.stop(c.currentTime + 0.12);
+    if (navigator.vibrate) navigator.vibrate(60);
+  } catch (_) {}
+}
+
+async function startScan() {
+  btnScanStart.disabled = true;
+  elScanResult.style.display = "none";
+  elScanResult.innerHTML = "";
+  try {
+    const { Scanner }       = await import("https://esm.sh/tapirscan@1.5.0/browser/medium");
+    const { CameraScanner } = await import("https://esm.sh/tapirscan@1.5.0/camera");
+    _scanEngine = new Scanner({
+      formats: ["EAN13"],
+      wasmBaseUrl: "https://cdn.jsdelivr.net/npm/tapirscan@1.5.0/wasm/",
+      worker: () => new Worker(new URL("./tapir-worker.js", import.meta.url), { type: "module" })
+    });
+    _scanner = new CameraScanner(elScanVideo, _scanEngine, {
+      onScan:   ({ barcodes }) => { if (barcodes.length) handleScanJan(barcodes[0].text); },
+      onDetect: barcode        => { handleScanJan(barcode.text); },
+      onError:  e              => { addSys("スキャナーエラー：" + (e?.message || e), true); }
+    });
+    const opened = await _scanner.start();
+    if (opened === false) throw new Error("カメラ起動がキャンセルされました");
+    elScanVideo.style.display = "block";
+    btnScanStop.disabled = false;
+    addSys("スキャン開始。バーコードをカメラにかざしてください");
+  } catch (e) {
+    addSys("スキャン開始エラー：" + (e?.message || e), true);
+    btnScanStart.disabled = false;
+  }
+}
+
+function stopScan() {
+  try { _scanner?.stop(); } catch (_) {}
+  try { _scanEngine?.dispose(); } catch (_) {}
+  _scanner = null; _scanEngine = null;
+  elScanVideo.srcObject = null;
+  elScanVideo.style.display = "none";
+  btnScanStart.disabled = false;
+  btnScanStop.disabled = true;
+  addSys("スキャン停止");
+}
+
+async function handleScanJan(jan) {
+  jan = String(jan).trim();
+  if (!/^\d{13}$/.test(jan)) return;
+  const now = Date.now();
+  if (_lastScanJan === jan && (now - _lastScanTime) < 2000) return;
+  _lastScanJan = jan; _lastScanTime = now;
+  _beep();
+  addSys("[スキャン] JAN: " + jan + " — Supabase照会中...", false, true);
+  elScanResult.style.display = "block";
+  elScanResult.innerHTML = "<span style='color:#888'>照会中... " + jan + "</span>";
+
+  if (!hasSupabase()) {
+    elScanResult.innerHTML = "<span style='color:#f88'>Supabase未設定のため照会できません</span>";
+    return;
+  }
+
+  const res = await callSupabaseRpc("g4_find_product", { keywords: jan }, "商品検索");
+  if (!res || res.ok === false) {
+    elScanResult.innerHTML = "<span style='color:#f88'>照会失敗：" + (res?.error || "不明なエラー") + "</span>";
+    return;
+  }
+  if (!res.found || !res.candidates || !res.candidates.length) {
+    elScanResult.innerHTML = "<span style='color:#fa8'>商品が見つかりません（JAN: " + jan + "）</span>";
+    return;
+  }
+
+  const rows = res.candidates.map(c => {
+    const name  = [c["商品名1"], c["商品名2"]].filter(Boolean).join(" ");
+    const jan1  = c["JAN1"] || "—";
+    const jan2  = c["JAN2"] || "—";
+    const wanpal = c["ワンパルコード"] || "—";
+    const code  = c["商品コード"] || "—";
+    return `<div style="margin-bottom:10px;border-bottom:1px solid #333;padding-bottom:8px;">
+      <div class="prod-name">${name}</div>
+      <div class="prod-row"><span class="prod-label">商品コード　</span>${code}</div>
+      <div class="prod-row"><span class="prod-label">ワンパルコード　</span>${wanpal}</div>
+      <div class="prod-row"><span class="prod-label">JAN1　</span>${jan1}</div>
+      <div class="prod-row"><span class="prod-label">JAN2　</span>${jan2}</div>
+    </div>`;
+  }).join("");
+  elScanResult.innerHTML = rows;
+  addSys("[スキャン結果] " + res.candidates.map(c => [c["商品名1"], c["商品名2"]].filter(Boolean).join(" ")).join(" / "), false, true);
+}
+
+btnScanStart.addEventListener("click", startScan);
+btnScanStop.addEventListener("click", stopScan);
 </script>
 </body>
 </html>
