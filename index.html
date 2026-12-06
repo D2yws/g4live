@@ -29,10 +29,13 @@
   #scanResult .prod-name { font-size: 16px; font-weight: bold; color: #fc9; }
   #scanResult .prod-row { color: #ccc; }
   #scanResult .prod-label { color: #888; font-size: 12px; }
+  #scanResult .img-box { text-align: center; margin-bottom: 10px; font-size: 12px; }
+  #scanResult .prod-img { max-width: 100%; max-height: 32vh; background: #fff; border-radius: 6px; }
+  #scanResult .img-cap { color: #888; font-size: 11px; margin-top: 2px; word-break: break-all; }
 </style>
 </head>
 <body>
-<h1>Gemini 4 Live 忘備録アシスタント <span style="font-size:13px;color:#8cf">v1.16</span></h1>
+<h1>Gemini 4 Live 忘備録アシスタント <span style="font-size:13px;color:#8cf">v1.17</span></h1>
 
 <div id="scanSection">
   <h2>📷 バーコードスキャナー（JAN照会）</h2>
@@ -696,7 +699,7 @@ async function startScan() {
     _scanEngine = new Scanner({
       formats: ["EAN13"],
       wasmBaseUrl: "https://cdn.jsdelivr.net/npm/tapirscan@1.5.0/wasm/",
-      worker: () => new Worker(new URL("./tapir-worker.js", import.meta.url), { type: "module" })
+      worker: () => new Worker(new URL("./tapir-worker.js", location.href), { type: "module" })
     });
     _scanner = new CameraScanner(elScanVideo, _scanEngine, {
       onScan:   ({ barcodes }) => { if (barcodes.length) handleScanJan(barcodes[0].text); },
@@ -725,12 +728,65 @@ function stopScan() {
   addSys("スキャン停止");
 }
 
+let _scanSeq = 0;  // スキャンの通し番号（連続スキャン時に古い結果で画面を上書きしないため）
+
+// JANから画像を探す（g4_images）。JPG優先・なければPNGの選択はSupabase側（g4_find_image）で行う。
+// 渡されたJANを順に1回ずつ照会し、見つかった時点で止まる（回数は渡した件数まで。無限ループなし）
+async function findImageByJans(jans) {
+  for (const j of jans) {
+    const r = await callSupabaseRpc("g4_find_image", { p_jan: j }, "画像検索");
+    if (!r || r.ok === false) return { error: (r && r.error) || "不明なエラー" };
+    if (r.found && r.file_id) return r;
+  }
+  return null;
+}
+
+// Driveの画像を表示する。1番目のURLで出なければ2番目、それでも出なければ日本語でエラーを表示
+function showScanImage(box, img) {
+  const id = encodeURIComponent(img.file_id);
+  const urls = [
+    "https://drive.google.com/thumbnail?id=" + id + "&sz=w600",
+    "https://lh3.googleusercontent.com/d/" + id + "=w600"
+  ];
+  const openUrl = "https://drive.google.com/file/d/" + id + "/view";
+  let idx = 0;
+  box.innerHTML = "";
+  const el = document.createElement("img");
+  el.className = "prod-img";
+  el.alt = img.file_name || "商品画像";
+  el.onload = () => { addSys("[画像] 表示できました：" + (img.file_name || "") + "（" + (idx + 1) + "番目のURL）", false, true); };
+  el.onerror = () => {
+    idx++;
+    if (idx < urls.length) {
+      addSys("[画像] 1番目のURLで表示できなかったため、2番目のURLを試します", false, true);
+      el.src = urls[idx];
+      return;
+    }
+    box.innerHTML = "";
+    const msg = document.createElement("span");
+    msg.style.color = "#f88";
+    msg.textContent = "画像を表示できませんでした（" + (img.file_name || "") + "）。Driveの共有設定が「リンクを知っている全員」になっているか確認してください。 ";
+    const a = document.createElement("a");
+    a.href = openUrl; a.target = "_blank"; a.rel = "noopener"; a.style.color = "#8cf";
+    a.textContent = "Driveで開く";
+    box.appendChild(msg); box.appendChild(a);
+    addSys("エラー：画像を表示できませんでした（" + (img.file_name || "") + "）。2つのURLとも読み込みに失敗しました", true);
+  };
+  el.src = urls[0];
+  box.appendChild(el);
+  const cap = document.createElement("div");
+  cap.className = "img-cap";
+  cap.textContent = img.file_name || "";
+  box.appendChild(cap);
+}
+
 async function handleScanJan(jan) {
   jan = String(jan).trim();
   if (!/^\d{13}$/.test(jan)) return;
   const now = Date.now();
   if (_lastScanJan === jan && (now - _lastScanTime) < 2000) return;
   _lastScanJan = jan; _lastScanTime = now;
+  const mySeq = ++_scanSeq;
   _beep();
   addSys("[スキャン] JAN: " + jan + " — Supabase照会中...", false, true);
   elScanResult.style.display = "block";
@@ -741,7 +797,10 @@ async function handleScanJan(jan) {
     return;
   }
 
+  // 商品の照会と画像の照会を同時に始める（画像が遅くても商品情報は先に出る）
+  const imgPromise = findImageByJans([jan]);
   const res = await callSupabaseRpc("g4_find_product", { keywords: jan }, "商品検索");
+  if (mySeq !== _scanSeq) return;
   if (!res || res.ok === false) {
     elScanResult.innerHTML = "<span style='color:#f88'>照会失敗：" + (res?.error || "不明なエラー") + "</span>";
     return;
@@ -765,8 +824,39 @@ async function handleScanJan(jan) {
       <div class="prod-row"><span class="prod-label">JAN2　</span>${jan2}</div>
     </div>`;
   }).join("");
-  elScanResult.innerHTML = rows;
+  elScanResult.innerHTML = '<div id="scanImgBox" class="img-box"><span style="color:#888">画像を探しています...</span></div>' + rows;
   addSys("[スキャン結果] " + res.candidates.map(c => [c["商品名1"], c["商品名2"]].filter(Boolean).join(" ")).join(" / "), false, true);
+
+  // ---- 画像の表示 ----
+  let img = await imgPromise;
+  if (mySeq !== _scanSeq) return;
+  // スキャンしたJANで画像が見つからなかったときだけ、商品マスタのJAN1・JAN2でも探す（最大4件）
+  if (img === null) {
+    const extra = [];
+    res.candidates.forEach(c => {
+      [c["JAN1"], c["JAN2"]].forEach(v => {
+        const t = String(v || "").trim();
+        if (/^\d{13}$/.test(t) && t !== jan && !extra.includes(t)) extra.push(t);
+      });
+    });
+    if (extra.length) {
+      addSys("[画像] スキャンしたJANでは見つからないため、JAN1・JAN2でも探します（" + extra.slice(0, 4).join(", ") + "）", false, true);
+      img = await findImageByJans(extra.slice(0, 4));
+      if (mySeq !== _scanSeq) return;
+    }
+  }
+  const box = document.getElementById("scanImgBox");
+  if (!box) return;
+  if (img && img.error) {
+    box.innerHTML = "<span style='color:#f88'>画像の照会に失敗しました：" + img.error + "</span>";
+    addSys("エラー：画像の照会に失敗しました。詳細：" + img.error, true);
+  } else if (!img) {
+    box.innerHTML = "<span style='color:#888'>この商品の画像は登録されていません</span>";
+    addSys("[画像] 登録なし（JAN: " + jan + "）", false, true);
+  } else {
+    addSys("[画像] 見つかりました：" + img.file_name + "（" + img.ext + "）。Driveから読み込みます", false, true);
+    showScanImage(box, img);
+  }
 }
 
 btnScanStart.addEventListener("click", startScan);
