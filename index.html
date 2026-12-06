@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Gemini 4 Live スマホテスト v1.6</title>
+<title>Gemini 4 Live スマホテスト v1.8</title>
 <style>
   body { font-family: sans-serif; margin: 0; padding: 16px; background: #111; color: #eee; }
   h1 { font-size: 18px; margin: 0 0 12px; }
@@ -14,6 +14,7 @@
   button { flex: 1; padding: 14px; font-size: 16px; border: 0; border-radius: 8px; background: #2d6cdf; color: #fff; }
   button.sub { background: #444; }
   button:disabled { opacity: 0.4; }
+  textarea { width: 100%; box-sizing: border-box; padding: 8px; font-size: 12px; border-radius: 6px; border: 1px solid #444; background: #222; color: #eee; }
   #status { padding: 8px 0; font-size: 14px; color: #8f8; }
   #stats { font-size: 12px; color: #999; padding-bottom: 8px; }
   #log { border-top: 1px solid #333; padding-top: 8px; font-size: 15px; line-height: 1.6; }
@@ -25,7 +26,7 @@
 </style>
 </head>
 <body>
-<h1>Gemini 4 Live スマホテスト <span style="font-size:13px;color:#8cf">v1.6</span></h1>
+<h1>Gemini 4 Live スマホテスト <span style="font-size:13px;color:#8cf">v1.8</span></h1>
 
 <label for="key">Gemini APIキー（このスマホの中にだけ保存されます）</label>
 <input type="password" id="key" autocomplete="off" placeholder="AIza...">
@@ -42,12 +43,6 @@
 <label for="tok">スプシ連携の合言葉（GASの初期設定で表示されたもの）</label>
 <input type="password" id="tok" autocomplete="off" placeholder="合言葉">
 
-<label for="route">AIの声の再生経路（切り替えて比較するため。既定はv1.4と同じ直接再生）</label>
-<select id="route">
-  <option value="direct">直接再生（v1.4と同じ）</option>
-  <option value="audio">audio要素経由（v1.5）</option>
-</select>
-
 <div class="row">
   <button id="btnStart">接続して話す</button>
   <button id="btnStop" class="sub" disabled>切断</button>
@@ -55,6 +50,15 @@
 <div class="row">
   <button id="btnClear" class="sub">保存したキー・URL・合言葉を消す</button>
 </div>
+
+<div class="row">
+  <button id="btnTest">自動テスト（一括・約6分）</button>
+</div>
+<div class="row">
+  <button id="btnCopy" class="sub" disabled>テスト結果をコピー</button>
+  <button id="btnResetCond" class="sub">採用設定を初期化</button>
+</div>
+<textarea id="report" readonly rows="6" placeholder="テスト結果がここに出ます"></textarea>
 
 <div id="status">未接続</div>
 <div id="stats"></div>
@@ -65,12 +69,45 @@ const MODEL_NAME = "gemini-4-live";
 const SEND_RATE = 16000;
 const RECV_RATE = 24000;
 const KEY_STORAGE = "gemini4live_api_key";
-const ROUTE_STORAGE = "gemini4live_route";
 const GAS_STORAGE = "gemini4live_gas_url";
 const TOK_STORAGE = "gemini4live_gas_token";
 const SBURL_STORAGE = "gemini4live_sb_url";
 const SBKEY_STORAGE = "gemini4live_sb_key";
 const GAS_TIMEOUT_MS = 20000;
+
+// ---- 自動テスト用の設定 ----
+const COND_STORAGE = "gemini4live_adopted_cond";
+const GATE_LEVEL = 0.04;       // レベルゲート：AI再生中はこれ未満(4%)のマイク音を無音にして送る
+const GATE_TAIL_SEC = 0.3;     // AIの再生が終わったあとも、この秒数はゲートを続ける
+const TEST_TURNS = 3;          // 1設定あたりAIに話させる回数
+const TEST_PROMPT = "「テスト」と言ってから、1から6まで日本語でゆっくり数えてください。それ以外は話さないでください。";
+function mkCond(o) {
+  return Object.assign({ no: 0, name: "", aec: true, ns: true, agc: true, sens: "LOW", handling: "default",
+    gain: 1.0, gate: "none", greetingMute: false, rank: 0, noAdopt: false }, o);
+}
+// rank は「割り込みで止められる良さ（声で割り込める）をどれだけ損なうか」。小さいほど軽い設定
+const DEFAULT_COND = mkCond({ no: 0, name: "既定(v1.7相当)", greetingMute: true });
+const TEST_CONDS = [
+  mkCond({ no: 1,  name: "現行(v1.6相当)", rank: 0 }),
+  mkCond({ no: 2,  name: "発話開始の感度を既定に", sens: "default", rank: 0 }),
+  mkCond({ no: 3,  name: "ブラウザ音声加工をすべてOFF", aec: false, ns: false, agc: false, rank: 1 }),
+  mkCond({ no: 4,  name: "エコー除去のみON", aec: true, ns: false, agc: false, rank: 1 }),
+  mkCond({ no: 5,  name: "AI音量40%", gain: 0.4, rank: 2 }),
+  mkCond({ no: 6,  name: "最初の1回だけマイク停止(v1.7)", greetingMute: true, rank: 3 }),
+  mkCond({ no: 7,  name: "レベルゲート", gate: "level", rank: 4 }),
+  mkCond({ no: 8,  name: "AI音量40%+レベルゲート", gain: 0.4, gate: "level", rank: 5 }),
+  mkCond({ no: 9,  name: "割り込み無効(NO_INTERRUPTION)", handling: "NO_INTERRUPTION", rank: 6 }),
+  mkCond({ no: 10, name: "AI再生中はマイク無音(対照実験)", gate: "silence", rank: 9 }),
+  mkCond({ no: 11, name: "現行の再テスト(ばらつき確認)", rank: 0, noAdopt: true })
+];
+function loadAdoptedCond() {
+  try {
+    const raw = localStorage.getItem(COND_STORAGE);
+    if (!raw) return null;
+    const o = JSON.parse(raw);
+    return mkCond(o);
+  } catch (e) { return null; }
+}
 
 const SYSTEM_PROMPT = [
   "あなたは倉庫作業の忘備録アシスタントです。日本語で、短く、はっきり答えてください。",
@@ -137,37 +174,43 @@ let micStream = null;
 let micNode = null;
 let setupDone = false;
 let nextPlayTime = 0;
+let activeCond = loadAdoptedCond() || DEFAULT_COND;  // 通常モードで使う設定（テストで採用された設定）
+let playGain = null;        // AIの声の音量ノード
+let testRun = null;         // 自動テスト実行中だけ入る
+let testAbort = false;
+let gatedChunks = 0;
+let lastCloseInfo = "";
+let lastTrackSettings = "";
+let envInfo = "";
+const sleep = (ms) => new Promise(r => setTimeout(r, ms));
 
 // ---- 診断（動作は変えない。ログを出すだけ） ----
-const APP_VERSION = "v1.6";
-// ---- 再生経路：AIの声を <audio> 要素経由で鳴らす（ブラウザがエコー除去の基準にしやすい経路）----
-let playbackDest = null;  // AudioContext の出力を MediaStream に変換するノード
-let speakerEl = null;     // 実際に鳴らす <audio> 要素
-let playbackOut = null;   // 再生ノードの接続先（null のときは従来どおり直接再生）
-function removeSpeakerEl() {
-  try { if (speakerEl) { speakerEl.pause(); speakerEl.srcObject = null; speakerEl.remove(); } } catch (e) {}
-  speakerEl = null;
-  if (playbackDest) { try { playbackDest.disconnect(); } catch (e) {} }
-  playbackDest = null;
+const APP_VERSION = "v1.8";
+// ---- 起動時の挨拶：AIが先に話している間だけ、マイク音声の送信を止める（エコー除去が整う時間を稼ぐ） ----
+const GREETING_TEXT = "起動の合図です。ツールは使わず、「準備できました。どうぞ」とだけ短く言ってください。";
+const GREETING_TAIL_MS = 500;    // 挨拶の再生が終わってから、送信を再開するまでの余裕
+const GREETING_MAX_MS = 15000;   // 挨拶が終わらなかったときの安全装置
+let greetingActive = false;      // true の間はマイク音声をGeminiに送らない
+let greetingSkipped = 0;         // 送信を止めたチャンク数
+let greetingStartedAt = 0;
+let greetingTimer = null;
+let greetingMaxTimer = null;
+function startGreeting(text) {
+  if (!ws || ws.readyState !== WebSocket.OPEN) return;
+  greetingActive = true;
+  greetingSkipped = 0;
+  greetingStartedAt = performance.now();
+  ws.send(JSON.stringify({ realtimeInput: { text: text || GREETING_TEXT } }));
+  diag("挨拶：AIに先に話させます。挨拶が終わるまでマイク送信を止めます／接続から" + elapsedSec() + "秒");
+  greetingMaxTimer = setTimeout(() => endGreeting("安全装置（" + (GREETING_MAX_MS / 1000) + "秒）で"), GREETING_MAX_MS);
 }
-async function setupPlaybackRoute() {
-  playbackOut = null;
-  try {
-    playbackDest = ctx.createMediaStreamDestination();
-    speakerEl = document.createElement("audio");
-    speakerEl.setAttribute("playsinline", "");
-    speakerEl.autoplay = true;
-    speakerEl.srcObject = playbackDest.stream;
-    speakerEl.style.display = "none";
-    document.body.appendChild(speakerEl);
-    await speakerEl.play();
-    playbackOut = playbackDest;
-    diag("再生経路：<audio>要素経由");
-  } catch (e) {
-    removeSpeakerEl();
-    playbackOut = null;
-    diag("再生経路：<audio>要素を使えなかったため、従来の直接再生に切り替えました。詳細：" + e);
-  }
+function endGreeting(reason) {
+  if (!greetingActive) return;
+  greetingActive = false;
+  if (greetingTimer) { clearTimeout(greetingTimer); greetingTimer = null; }
+  if (greetingMaxTimer) { clearTimeout(greetingMaxTimer); greetingMaxTimer = null; }
+  const sec = ((performance.now() - greetingStartedAt) / 1000).toFixed(1);
+  diag("挨拶終了（" + reason + "）：マイク送信を再開します／止めていた時間=" + sec + "秒／止めたチャンク=" + greetingSkipped + "個／接続から" + elapsedSec() + "秒");
 }
 const DIAG = true;
 let diagConnectedAt = 0;  // 接続した時刻（経過時間の表示用）
@@ -189,14 +232,6 @@ const elSbUrl = document.getElementById("sburl");
 const elSbKey = document.getElementById("sbkey");
 const elGas = document.getElementById("gas");
 const elTok = document.getElementById("tok");
-const elRoute = document.getElementById("route");
-try {
-  const savedRoute = localStorage.getItem(ROUTE_STORAGE);
-  if (savedRoute) elRoute.value = savedRoute;
-} catch (e) {}
-elRoute.addEventListener("change", () => {
-  try { localStorage.setItem(ROUTE_STORAGE, elRoute.value); } catch (e) {}
-});
 const elStart = document.getElementById("btnStart");
 const elStop = document.getElementById("btnStop");
 const elClear = document.getElementById("btnClear");
@@ -290,21 +325,34 @@ function bufToBase64(buf) {
   return btoa(bin);
 }
 
+function aiSpeakingTail() { return !!ctx && nextPlayTime > 0 && (nextPlayTime + GATE_TAIL_SEC) > ctx.currentTime; }
+
 function sendAudioChunk(buf) {
   if (!ws || ws.readyState !== WebSocket.OPEN || !setupDone) return;
-  if (DIAG) {
-    const a = new Int16Array(buf);
-    let sum = 0;
-    for (let i = 0; i < a.length; i++) sum += a[i] * a[i];
-    const rms = Math.sqrt(sum / a.length) / 32768;
-    diagRecent.push(rms);
-    if (diagRecent.length > 16) diagRecent.shift();
-    if (aiSpeaking() && rms > diagEchoMax) diagEchoMax = rms;
+  if (greetingActive) { greetingSkipped++; return; }
+  const a = new Int16Array(buf);
+  let sum = 0;
+  for (let i = 0; i < a.length; i++) sum += a[i] * a[i];
+  const rms = Math.sqrt(sum / a.length) / 32768;
+  const speaking = aiSpeaking();
+  diagRecent.push(rms);
+  if (diagRecent.length > 16) diagRecent.shift();
+  if (speaking && rms > diagEchoMax) diagEchoMax = rms;
+  // ゲート：AI再生中（と直後）だけ、マイク音を無音に差し替えて送る（送信を止めず、音声ストリームは途切れさせない）
+  let out = buf;
+  let gated = false;
+  if (activeCond.gate !== "none" && aiSpeakingTail()) {
+    if (activeCond.gate === "silence" || rms < GATE_LEVEL) {
+      out = new ArrayBuffer(buf.byteLength);
+      gated = true;
+      gatedChunks++;
+    }
   }
+  if (testRun) testRun.onMic(rms, speaking, gated);
   const msg = {
     realtimeInput: {
       audio: {
-        data: bufToBase64(buf),
+        data: bufToBase64(out),
         mimeType: "audio/pcm;rate=" + SEND_RATE
       }
     }
@@ -326,7 +374,7 @@ function playPcm(b64) {
   buf.copyToChannel(f32, 0);
   const src = ctx.createBufferSource();
   src.buffer = buf;
-  src.connect(playbackOut || ctx.destination);
+  src.connect(playGain || ctx.destination);
   const now = ctx.currentTime;
   if (nextPlayTime < now) nextPlayTime = now + 0.02;
   src.start(nextPlayTime);
@@ -462,11 +510,13 @@ async function handleMessage(event) {
     addSys("エラー：Geminiからの返事を読み取れませんでした。詳細：" + e, true);
     return;
   }
+  if (testRun) { try { testRun.onMsg(response); } catch (e) {} }
 
   if (response.setupComplete !== undefined) {
     setupDone = true;
     setStatus("接続成功。話しかけてください");
     addSys("初期設定が完了しました");
+    if (!testRun && activeCond.greetingMute) startGreeting();
     return;
   }
 
@@ -510,66 +560,92 @@ async function handleMessage(event) {
     addSys("（応答完了：音声受信 累計" + recvBytes + "バイト）");
     diag("集計：AI再生中のマイク最大音量=" + pct(diagEchoMax) + "／割り込み累計=" + diagInterrupts + "回／接続から" + elapsedSec() + "秒");
     diagEchoMax = 0;
+    if (greetingActive && !greetingTimer) {
+      const remainMs = ctx ? Math.max(0, nextPlayTime - ctx.currentTime) * 1000 : 0;
+      diag("挨拶の応答完了：再生の残り=" + (remainMs / 1000).toFixed(1) + "秒。再生が終わって" + (GREETING_TAIL_MS / 1000) + "秒後に送信を再開します");
+      greetingTimer = setTimeout(() => endGreeting("挨拶の再生が終わったので"), remainMs + GREETING_TAIL_MS);
+    }
   }
   updateStats();
 }
 
-async function start() {
+function buildSetup(withTools) {
+  const setup = {
+    model: "models/" + MODEL_NAME,
+    generationConfig: { responseModalities: ["AUDIO"] },
+    inputAudioTranscription: {},
+    outputAudioTranscription: {}
+  };
+  const ric = {};
+  if (activeCond.sens === "LOW") ric.automaticActivityDetection = { startOfSpeechSensitivity: "START_SENSITIVITY_LOW" };
+  else if (activeCond.sens === "HIGH") ric.automaticActivityDetection = { startOfSpeechSensitivity: "START_SENSITIVITY_HIGH" };
+  if (activeCond.handling === "NO_INTERRUPTION") ric.activityHandling = "NO_INTERRUPTION";
+  if (Object.keys(ric).length) setup.realtimeInputConfig = ric;
+  if (withTools) {
+    setup.systemInstruction = { parts: [{ text: SYSTEM_PROMPT }] };
+    setup.tools = [{ functionDeclarations: TOOL_DECLARATIONS }];
+  }
+  return setup;
+}
+
+function condSummary(c) {
+  return c.name + "／エコー除去=" + c.aec + "／ノイズ抑制=" + c.ns + "／自動ゲイン=" + c.agc +
+    "／発話開始感度=" + c.sens + "／割り込み=" + c.handling + "／AI音量=" + c.gain +
+    "／ゲート=" + c.gate + "／最初の1回マイク停止=" + c.greetingMute;
+}
+
+// 接続（通常モードと自動テストで共通）。opts.test=true のときはツールなし・設定保存なし
+async function connectSession(opts) {
+  const isTest = !!(opts && opts.test);
   const apiKey = elKey.value.trim();
-  if (!apiKey) {
-    addSys("エラー：APIキーが空です。キーを貼り付けてください", true);
-    return;
+  const useSheet = !isTest && !!(elGas.value.trim() && elTok.value.trim());
+  const useSb = !isTest && hasSupabase();
+  if (!isTest) {
+    addSys("スプシ連携（メモ）：" + (useSheet ? "あり" : "なし") + "／商品検索：" + (useSb ? "Supabase" : (useSheet ? "スプシ(GAS)" : "なし")));
   }
-  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-    addSys("エラー：このページではマイクを使えません。HTTPS（https://〜）のURLで開いているか確認してください", true);
-    return;
-  }
-
-  const useSheet = !!(elGas.value.trim() && elTok.value.trim());
-  const useSb = hasSupabase();
-  addSys("スプシ連携（メモ）：" + (useSheet ? "あり" : "なし") + "／商品検索：" + (useSb ? "Supabase" : (useSheet ? "スプシ(GAS)" : "なし")));
-
-  elStart.disabled = true;
-  setStatus("接続準備中...");
   sentChunks = 0;
   recvBytes = 0;
   diagRecent = [];
   diagEchoMax = 0;
   diagInterrupts = 0;
+  gatedChunks = 0;
+  greetingActive = false;
+  greetingSkipped = 0;
   setupDone = false;
+  lastCloseInfo = "";
+  lastTrackSettings = "";
   updateStats();
 
   try {
     ctx = new (window.AudioContext || window.webkitAudioContext)();
     await ctx.resume();
-    if (elRoute.value === "audio") {
-      await setupPlaybackRoute();
-    } else {
-      playbackOut = null;
-      diag("再生経路：直接再生");
-    }
+    playGain = ctx.createGain();
+    playGain.gain.value = activeCond.gain;
+    playGain.connect(ctx.destination);
+    envInfo = "再生側=" + ctx.sampleRate + "Hz／outputLatency=" + (ctx.outputLatency !== undefined ? ctx.outputLatency.toFixed(3) : "?") +
+      "／baseLatency=" + (ctx.baseLatency !== undefined ? ctx.baseLatency.toFixed(3) : "?");
+    diag("再生経路：直接再生／AI音量=" + activeCond.gain);
   } catch (e) {
     addSys("エラー：音声の初期化に失敗しました。詳細：" + e, true);
-    elStart.disabled = false;
-    setStatus("未接続");
-    return;
+    cleanup();
+    return false;
   }
 
   try {
     micStream = await navigator.mediaDevices.getUserMedia({
-      audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true }
+      audio: { echoCancellation: activeCond.aec, noiseSuppression: activeCond.ns, autoGainControl: activeCond.agc }
     });
   } catch (e) {
     addSys("エラー：マイクを使えませんでした。ブラウザのマイク許可を確認してください。詳細：" + e.name, true);
-    elStart.disabled = false;
-    setStatus("未接続");
-    return;
+    cleanup();
+    return false;
   }
   try {
     const st = micStream.getAudioTracks()[0].getSettings();
-    diag("マイク設定：エコー除去=" + st.echoCancellation + "／ノイズ抑制=" + st.noiseSuppression +
-      "／自動ゲイン=" + st.autoGainControl + "／サンプル周波数=" + st.sampleRate);
-    diag("端末：" + navigator.userAgent.slice(0, 100) + "／再生側=" + ctx.sampleRate + "Hz");
+    lastTrackSettings = "実際のマイク設定 エコー除去=" + st.echoCancellation + "／ノイズ抑制=" + st.noiseSuppression +
+      "／自動ゲイン=" + st.autoGainControl + "／サンプル周波数=" + st.sampleRate;
+    diag(lastTrackSettings);
+    diag("端末：" + navigator.userAgent.slice(0, 100) + "／" + envInfo);
   } catch (e) {
     diag("マイク設定の取得に失敗：" + e);
   }
@@ -588,74 +664,307 @@ async function start() {
   } catch (e) {
     addSys("エラー：マイク処理の準備に失敗しました。詳細：" + e, true);
     cleanup();
-    return;
+    return false;
   }
 
-  try {
-    localStorage.setItem(KEY_STORAGE, apiKey);
-    localStorage.setItem(SBURL_STORAGE, elSbUrl.value.trim());
-    localStorage.setItem(SBKEY_STORAGE, elSbKey.value.trim());
-    localStorage.setItem(GAS_STORAGE, elGas.value.trim());
-    localStorage.setItem(TOK_STORAGE, elTok.value.trim());
-  } catch (e) {}
+  if (!isTest) {
+    try {
+      localStorage.setItem(KEY_STORAGE, apiKey);
+      localStorage.setItem(SBURL_STORAGE, elSbUrl.value.trim());
+      localStorage.setItem(SBKEY_STORAGE, elSbKey.value.trim());
+      localStorage.setItem(GAS_STORAGE, elGas.value.trim());
+      localStorage.setItem(TOK_STORAGE, elTok.value.trim());
+    } catch (e) {}
+  }
 
   const url = "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent?key=" + encodeURIComponent(apiKey);
-  setStatus("Geminiに接続中...");
-  ws = new WebSocket(url);
+  if (!isTest) setStatus("Geminiに接続中...");
+  const myWs = new WebSocket(url);
+  ws = myWs;
 
-  ws.onopen = () => {
+  myWs.onopen = () => {
     diagConnectedAt = performance.now();
     diag("バージョン " + APP_VERSION);
+    diag("設定：" + condSummary(activeCond));
     addSys("接続しました。初期設定を送信します");
-    const setup = {
-      model: "models/" + MODEL_NAME,
-      generationConfig: {
-        responseModalities: ["AUDIO"]
-      },
-      inputAudioTranscription: {},
-      outputAudioTranscription: {},
-      // 回り込みで自分の声に反応して再生を止める問題への対策：発話の開始を検出する感度を下げる（既定はHIGH）
-      realtimeInputConfig: {
-        automaticActivityDetection: {
-          startOfSpeechSensitivity: "START_SENSITIVITY_LOW"
-        }
-      }
-    };
-    diag("設定：発話の開始の検出感度=LOW（既定はHIGH）");
-    if (useSheet || useSb) {
-      setup.systemInstruction = { parts: [{ text: SYSTEM_PROMPT }] };
-      setup.tools = [{ functionDeclarations: TOOL_DECLARATIONS }];
-    }
-    ws.send(JSON.stringify({ setup: setup }));
+    myWs.send(JSON.stringify({ setup: buildSetup(useSheet || useSb) }));
     elStop.disabled = false;
   };
-  ws.onmessage = handleMessage;
-  ws.onerror = () => {
+  myWs.onmessage = (ev) => { if (ws === myWs) handleMessage(ev); };
+  myWs.onerror = () => {
+    if (ws !== myWs) return;
     addSys("エラー：Geminiとの通信でエラーが起きました。キー・通信状態を確認してください", true);
   };
-  ws.onclose = (e) => {
+  myWs.onclose = (e) => {
+    if (ws !== myWs) return;   // 古い接続の終了通知が、新しい接続を巻き込まないようにする
+    lastCloseInfo = "コード" + e.code + "／理由：" + (e.reason || "なし");
     addSys("切断されました（コード：" + e.code + "／理由：" + (e.reason || "なし") + "）", e.code !== 1000);
     cleanup();
   };
+  return true;
+}
+
+async function start() {
+  const apiKey = elKey.value.trim();
+  if (!apiKey) {
+    addSys("エラー：APIキーが空です。キーを貼り付けてください", true);
+    return;
+  }
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+    addSys("エラー：このページではマイクを使えません。HTTPS（https://〜）のURLで開いているか確認してください", true);
+    return;
+  }
+  elStart.disabled = true;
+  elTest.disabled = true;
+  setStatus("接続準備中...");
+  const ok = await connectSession({ test: false });
+  if (!ok) { setStatus("未接続"); }
 }
 
 function cleanup() {
   setupDone = false;
+  greetingActive = false;
+  if (greetingTimer) { clearTimeout(greetingTimer); greetingTimer = null; }
+  if (greetingMaxTimer) { clearTimeout(greetingMaxTimer); greetingMaxTimer = null; }
   stopPlayback();
   if (micNode) { try { micNode.disconnect(); } catch (e) {} micNode = null; }
   if (micStream) { micStream.getTracks().forEach(t => t.stop()); micStream = null; }
-  removeSpeakerEl();
-  playbackOut = null;
+  if (playGain) { try { playGain.disconnect(); } catch (e) {} playGain = null; }
   if (ctx) { try { ctx.close(); } catch (e) {} ctx = null; }
   if (ws) { try { ws.close(); } catch (e) {} ws = null; }
-  elStart.disabled = false;
+  elStart.disabled = !!testRun;
+  elTest.disabled = !!testRun;
   elStop.disabled = true;
-  setStatus("未接続");
+  if (!testRun) setStatus("未接続");
   updateStats();
 }
 
+// ================= 自動テスト =================
+function newTurn(n) {
+  return { n: n, tSend: performance.now(), tFirst: 0, audioBytes: 0, playSec: 0, interrupts: 0, intAt: [], lastIntAt: 0,
+    va: [], inText: "", outText: "", done: false, echoMax: 0, echoSum: 0, echoN: 0, gated: 0, micChunks: 0,
+    muted: false, error: "" };
+}
+
+function makeTestRun() {
+  return {
+    cur: null, hiddenCount: 0,
+    onMic(rms, speaking, gated) {
+      const t = this.cur; if (!t) return;
+      t.micChunks++;
+      if (speaking) {
+        t.echoN++; t.echoSum += rms;
+        if (rms > t.echoMax) t.echoMax = rms;
+        if (gated) t.gated++;
+      }
+    },
+    onMsg(r) {
+      const t = this.cur; if (!t) return;
+      const now = performance.now();
+      if (r.voiceActivity) {
+        t.va.push(String(r.voiceActivity.type || "?").replace("ACTIVITY_", "") + "@" + ((now - t.tSend) / 1000).toFixed(1) + "s" + (aiSpeaking() ? "(AI再生中)" : ""));
+      }
+      const sc = r.serverContent; if (!sc) return;
+      if (sc.interrupted) {
+        t.interrupts++; t.lastIntAt = now;
+        t.intAt.push(((now - (t.tFirst || t.tSend)) / 1000).toFixed(1));
+      }
+      if (sc.modelTurn && sc.modelTurn.parts) {
+        for (const p of sc.modelTurn.parts) {
+          if (p.inlineData && p.inlineData.data) {
+            if (!t.tFirst) t.tFirst = now;
+            t.audioBytes += Math.floor(p.inlineData.data.length * 3 / 4);
+          }
+        }
+      }
+      if (sc.inputTranscription && sc.inputTranscription.text) t.inText += sc.inputTranscription.text;
+      if (sc.outputTranscription && sc.outputTranscription.text) t.outText += sc.outputTranscription.text;
+      if (sc.turnComplete) t.done = true;
+    }
+  };
+}
+
+async function runTurn(cond, n) {
+  const t = newTurn(n);
+  testRun.cur = t;
+  if (!ws || ws.readyState !== WebSocket.OPEN) { t.error = "接続が切れていた"; return t; }
+  if (cond.greetingMute && n === 1) {
+    t.muted = true;
+    startGreeting(TEST_PROMPT);   // マイク停止＋テスト文の送信
+  } else {
+    ws.send(JSON.stringify({ realtimeInput: { text: TEST_PROMPT } }));
+  }
+  t.tSend = performance.now();
+  const deadline = t.tSend + 30000;
+  while (performance.now() < deadline && !testAbort) {
+    await sleep(100);
+    if (!ws || ws.readyState !== WebSocket.OPEN) { t.error = "途中で切断（" + lastCloseInfo + "）"; break; }
+    if (t.done) break;
+    if (t.interrupts > 0 && performance.now() - t.lastIntAt > 3000) break;
+  }
+  if (!t.error && !t.done && t.interrupts === 0 && performance.now() >= deadline) t.error = "30秒以内に応答が完了しなかった";
+  const remainMs = ctx ? Math.max(0, (nextPlayTime - ctx.currentTime) * 1000) : 0;
+  await sleep(remainMs + 1000);
+  t.playSec = t.audioBytes / (RECV_RATE * 2);
+  testRun.cur = null;
+  return t;
+}
+
+async function runCondition(cond) {
+  activeCond = cond;
+  const rec = { cond: cond, turns: [], error: "", settings: "" };
+  const ok = await connectSession({ test: true });
+  if (!ok) { rec.error = "接続の準備に失敗"; return rec; }
+  const t0 = performance.now();
+  while (!setupDone && performance.now() - t0 < 15000 && !testAbort) {
+    await sleep(100);
+    if (!ws) break;
+  }
+  if (!setupDone) {
+    rec.error = "初期設定が完了しなかった（" + (lastCloseInfo || "切断なし") + "）";
+    cleanup();
+    await sleep(1000);
+    return rec;
+  }
+  rec.settings = lastTrackSettings;
+  await sleep(1000);
+  for (let n = 1; n <= TEST_TURNS; n++) {
+    if (testAbort) break;
+    setStatus("自動テスト " + cond.no + "/" + TEST_CONDS.length + "「" + cond.name + "」 ターン" + n + "/" + TEST_TURNS + "（無言で待ってください）");
+    const t = await runTurn(cond, n);
+    rec.turns.push(t);
+    if (t.error) { rec.error = t.error; break; }
+  }
+  cleanup();
+  await sleep(1500);
+  return rec;
+}
+
+function sumInterrupts(rec) {
+  let n = 0;
+  for (const t of rec.turns) if (!t.muted) n += t.interrupts;
+  return n;
+}
+
+function pickAdopted(recs) {
+  const repeat = recs.find(r => r.cond.no === 11);
+  const repeatOk = !!repeat && !repeat.error && sumInterrupts(repeat) === 0;
+  const cands = recs.filter(r => !r.cond.noAdopt && !r.error && r.turns.length === TEST_TURNS &&
+    sumInterrupts(r) === 0 && r.turns.every(t => t.audioBytes > 0) &&
+    (r.cond.no !== 1 || repeatOk));   // 1番は再テスト(11番)も0回のときだけ採用（偶然の0回を避ける）
+  cands.sort((a, b) => a.cond.rank - b.cond.rank);
+  return cands.length ? cands[0].cond : null;
+}
+
+function fmtTurn(t, cond) {
+  const bits = [];
+  bits.push("T" + t.n + ": 割込" + t.interrupts + (t.intAt.length ? "(AI発話開始から" + t.intAt.join(",") + "秒)" : ""));
+  bits.push("AI音声" + t.playSec.toFixed(1) + "秒");
+  if (t.muted) bits.push("マイク停止中");
+  else bits.push("再生中マイク最大" + pct(t.echoMax) + "/平均" + (t.echoN ? pct(t.echoSum / t.echoN) : "-") + (cond.gate !== "none" ? "/無音化" + t.gated + "個" : ""));
+  bits.push("検出[" + t.va.join(" ") + "]");
+  if (t.inText) bits.push("認識入力「" + t.inText.slice(0, 60) + "」");
+  bits.push("AI発言「" + t.outText.slice(0, 40) + "」");
+  bits.push(t.done ? "完了" : "未完了");
+  if (t.error) bits.push("★" + t.error);
+  return bits.join(" ");
+}
+
+function buildReport(recs, adopted) {
+  const L = [];
+  L.push("【自動テスト結果 " + APP_VERSION + "】" + new Date().toLocaleString("ja-JP"));
+  L.push("端末：" + navigator.userAgent.slice(0, 120));
+  L.push(envInfo);
+  L.push("方法：イヤホンなし・ユーザー無言。各設定でAIに約7秒の読み上げを" + TEST_TURNS + "回。無言なのに出た割込=AIの声の回り込みによる誤検出");
+  L.push("画面が隠れた回数：" + (testRun ? testRun.hiddenCount : 0));
+  L.push("");
+  L.push("■ 一覧（割込数 ターン別／合計｜再生中マイク最大）");
+  for (const r of recs) {
+    const mx = Math.max(0, ...r.turns.filter(t => !t.muted).map(t => t.echoMax));
+    L.push(r.cond.no + ". " + r.cond.name + "｜割込 " + r.turns.map(t => t.interrupts + (t.muted ? "(停止中)" : "")).join("/") +
+      "｜計" + sumInterrupts(r) + "｜最大" + pct(mx) + (r.error ? "｜★" + r.error : ""));
+  }
+  L.push("");
+  L.push("■ 詳細");
+  for (const r of recs) {
+    L.push("[" + r.cond.no + " " + r.cond.name + "] " + (r.settings || ""));
+    for (const t of r.turns) L.push("  " + fmtTurn(t, r.cond));
+  }
+  L.push("");
+  L.push("■ 採用結果");
+  L.push(adopted ? ("通常モードに採用：" + adopted.no + ". " + adopted.name + "（割込0回で最も影響が小さい設定）")
+                 : "割込0回の設定がなかったため、採用なし（通常モードは変更しません）");
+  return L.join("\n");
+}
+
+async function runAutoTest() {
+  const apiKey = elKey.value.trim();
+  if (!apiKey) { addSys("エラー：APIキーが空です。キーを貼り付けてください", true); return; }
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+    addSys("エラー：このページではマイクを使えません。HTTPS（https://〜）のURLで開いているか確認してください", true);
+    return;
+  }
+  testAbort = false;
+  testRun = makeTestRun();
+  elStart.disabled = true;
+  elTest.disabled = true;
+  elCopy.disabled = true;
+  elReport.value = "";
+  let wake = null;
+  try {
+    if (navigator.wakeLock) { wake = await navigator.wakeLock.request("screen"); diag("画面スリープ防止：取得しました"); }
+    else diag("画面スリープ防止：このブラウザは非対応です（画面が消えないよう注意）");
+  } catch (e) { diag("画面スリープ防止：取得失敗 " + e); }
+  addSys("自動テスト開始：" + TEST_CONDS.length + "設定×" + TEST_TURNS + "回。スマホを机に置き、無言で待ってください（約6分）");
+
+  const recs = [];
+  for (const cond of TEST_CONDS) {
+    if (testAbort) break;
+    recs.push(await runCondition(cond));
+  }
+  const adopted = pickAdopted(recs);
+  const report = buildReport(recs, adopted);
+  if (wake) { try { await wake.release(); } catch (e) {} }
+  testRun = null;
+  cleanup();
+  if (adopted) {
+    try { localStorage.setItem(COND_STORAGE, JSON.stringify(adopted)); } catch (e) {}
+    activeCond = adopted;
+  } else {
+    activeCond = loadAdoptedCond() || DEFAULT_COND;
+  }
+  elReport.value = report;
+  elCopy.disabled = false;
+  try { await navigator.clipboard.writeText(report); addSys("結果をクリップボードにコピーしました"); } catch (e) {}
+  setStatus("テスト完了。「テスト結果をコピー」を押してClaudeに貼り付けてください");
+  addSys("自動テスト完了" + (testAbort ? "（途中で中断）" : "") + "。採用：" + (adopted ? adopted.name : "なし"));
+}
+
+const elTest = document.getElementById("btnTest");
+const elCopy = document.getElementById("btnCopy");
+const elResetCond = document.getElementById("btnResetCond");
+const elReport = document.getElementById("report");
+
+document.addEventListener("visibilitychange", () => {
+  if (testRun) { diag("画面の表示状態：" + document.visibilityState); if (document.visibilityState === "hidden") testRun.hiddenCount++; }
+});
 elStart.addEventListener("click", start);
-elStop.addEventListener("click", () => { addSys("切断します"); cleanup(); });
+elStop.addEventListener("click", () => { addSys("切断します"); testAbort = true; cleanup(); });
+elTest.addEventListener("click", runAutoTest);
+elCopy.addEventListener("click", async () => {
+  try { await navigator.clipboard.writeText(elReport.value); setStatus("コピーしました。Claudeに貼り付けてください"); }
+  catch (e) {
+    elReport.select();
+    try { document.execCommand("copy"); setStatus("コピーしました。Claudeに貼り付けてください"); }
+    catch (e2) { setStatus("コピーに失敗しました。枠内を長押しして全選択→コピーしてください"); }
+  }
+});
+elResetCond.addEventListener("click", () => {
+  try { localStorage.removeItem(COND_STORAGE); } catch (e) {}
+  activeCond = DEFAULT_COND;
+  addSys("採用設定を初期化しました（既定：" + DEFAULT_COND.name + "）");
+});
+addSys("現在の通常モード設定：" + activeCond.name);
 elClear.addEventListener("click", () => {
   try {
     localStorage.removeItem(KEY_STORAGE);
