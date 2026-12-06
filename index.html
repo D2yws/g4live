@@ -1,346 +1,174 @@
-<!DOCTYPE html>
-<html lang="ja">
-<head>
-<meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Gemini 4 Live スマホテスト</title>
-<style>
-  body { font-family: sans-serif; margin: 0; padding: 16px; background: #111; color: #eee; }
-  h1 { font-size: 18px; margin: 0 0 12px; }
-  label { display: block; font-size: 13px; margin-bottom: 4px; color: #aaa; }
-  input[type=password] { width: 100%; box-sizing: border-box; padding: 10px; font-size: 16px; border-radius: 6px; border: 1px solid #444; background: #222; color: #eee; }
-  .row { display: flex; gap: 8px; margin: 12px 0; }
-  button { flex: 1; padding: 14px; font-size: 16px; border: 0; border-radius: 8px; background: #2d6cdf; color: #fff; }
-  button.sub { background: #444; }
-  button:disabled { opacity: 0.4; }
-  #status { padding: 8px 0; font-size: 14px; color: #8f8; }
-  #stats { font-size: 12px; color: #999; padding-bottom: 8px; }
-  #log { border-top: 1px solid #333; padding-top: 8px; font-size: 15px; line-height: 1.6; }
-  .you { color: #9cf; }
-  .gemini { color: #fc9; }
-  .sys { color: #999; font-size: 12px; }
-  .err { color: #f88; }
-</style>
-</head>
-<body>
-<h1>Gemini 4 Live スマホテスト</h1>
+/**
+ * Code.gs  —  Gemini 4 Live 忘備録メモ用 バックエンド（Google Apps Script）
+ *
+ * 設置場所：スプレッドシート「code」→ 拡張機能 → Apps Script（コンテナバインド）
+ * 役割：
+ *   1) find_product … al_shohin シートから商品を「ゆらぎ込み」で探す
+ *   2) save_memo    … g4live シートに「どこに置いたか」を保存する
+ *   3) find_memo    … g4live シートの履歴から場所を探す
+ * 合言葉（トークン）は ScriptProperties に保存。コードには書かない。
+ */
 
-<label for="key">Gemini APIキー（このスマホの中にだけ保存されます）</label>
-<input type="password" id="key" autocomplete="off" placeholder="AIza...">
+const SHEET_MEMO = 'g4live';
+const SHEET_PRODUCT = 'al_shohin';
+const MEMO_HEADER = ['日時', '商品名（呼び名）', '商品コード', '場所', '発話そのまま'];
+const MAX_CANDIDATES = 8;
+const MAX_MEMO_SCAN = 500;
+const MAX_MEMO_RETURN = 5;
 
-<div class="row">
-  <button id="btnStart">接続して話す</button>
-  <button id="btnStop" class="sub" disabled>切断</button>
-</div>
-<div class="row">
-  <button id="btnClear" class="sub">保存したキーを消す</button>
-</div>
-
-<div id="status">未接続</div>
-<div id="stats"></div>
-<div id="log"></div>
-
-<script>
-const MODEL_NAME = "gemini-4-live";
-const SEND_RATE = 16000;
-const RECV_RATE = 24000;
-const KEY_STORAGE = "gemini4live_api_key";
-
-let ws = null;
-let ctx = null;
-let micStream = null;
-let micNode = null;
-let setupDone = false;
-let nextPlayTime = 0;
-let playingSources = new Set();
-let sentChunks = 0;
-let recvBytes = 0;
-let lastSpeaker = null;
-let currentLine = null;
-
-const elKey = document.getElementById("key");
-const elStart = document.getElementById("btnStart");
-const elStop = document.getElementById("btnStop");
-const elClear = document.getElementById("btnClear");
-const elStatus = document.getElementById("status");
-const elStats = document.getElementById("stats");
-const elLog = document.getElementById("log");
-
-try {
-  const saved = localStorage.getItem(KEY_STORAGE);
-  if (saved) elKey.value = saved;
-} catch (e) {
-  addSys("注意：このブラウザではキーを保存できませんでした。毎回貼り付けてください。");
-}
-
-function addSys(text, isErr) {
-  const d = document.createElement("div");
-  d.className = isErr ? "err" : "sys";
-  d.textContent = text;
-  elLog.prepend(d);
-  lastSpeaker = null;
-}
-
-function setStatus(text) {
-  elStatus.textContent = text;
-}
-
-function updateStats() {
-  elStats.textContent = "マイク送信：" + sentChunks + "回 ／ 音声受信：" + recvBytes + "バイト";
-}
-
-function addTranscript(who, text) {
-  if (lastSpeaker !== who || !currentLine) {
-    currentLine = document.createElement("div");
-    currentLine.className = who;
-    currentLine.textContent = (who === "you" ? "[あなた] " : "[Gemini] ");
-    elLog.prepend(currentLine);
-    lastSpeaker = who;
+/** 最初に1回だけ手動で実行する。g4live シートの見出しと合言葉を作る */
+function 初期設定() {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  let sh = ss.getSheetByName(SHEET_MEMO);
+  if (!sh) sh = ss.insertSheet(SHEET_MEMO);
+  if (sh.getLastRow() === 0) {
+    sh.appendRow(MEMO_HEADER);
+    sh.setFrozenRows(1);
   }
-  currentLine.textContent += text;
-}
+  // 商品コード列は文字列固定（先頭の0が消えないように）
+  sh.getRange('C:C').setNumberFormat('@');
 
-const workletCode = `
-class MicProcessor extends AudioWorkletProcessor {
-  constructor() {
-    super();
-    this.ratio = sampleRate / ${SEND_RATE};
-    this.pos = 0;
-    this.acc = 0;
-    this.cnt = 0;
-    this.out = new Int16Array(1024);
-    this.n = 0;
+  const props = PropertiesService.getScriptProperties();
+  let token = props.getProperty('G4_TOKEN');
+  if (!token) {
+    token = Utilities.getUuid().replace(/-/g, '');
+    props.setProperty('G4_TOKEN', token);
   }
-  process(inputs) {
-    const ch = inputs[0][0];
-    if (!ch) return true;
-    for (let i = 0; i < ch.length; i++) {
-      this.acc += ch[i];
-      this.cnt++;
-      this.pos += 1;
-      if (this.pos >= this.ratio) {
-        this.pos -= this.ratio;
-        let v = this.acc / this.cnt;
-        this.acc = 0;
-        this.cnt = 0;
-        v = Math.max(-1, Math.min(1, v));
-        this.out[this.n++] = v < 0 ? v * 0x8000 : v * 0x7FFF;
-        if (this.n === this.out.length) {
-          this.port.postMessage(this.out.buffer.slice(0));
-          this.n = 0;
-        }
-      }
-    }
-    return true;
-  }
-}
-registerProcessor("mic-processor", MicProcessor);
-`;
-
-function bufToBase64(buf) {
-  const bytes = new Uint8Array(buf);
-  let bin = "";
-  for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
-  return btoa(bin);
+  Logger.log('初期設定が完了しました。');
+  Logger.log('合言葉（トークン）：' + token);
 }
 
-function sendAudioChunk(buf) {
-  if (!ws || ws.readyState !== WebSocket.OPEN || !setupDone) return;
-  const msg = {
-    realtimeInput: {
-      audio: {
-        data: bufToBase64(buf),
-        mimeType: "audio/pcm;rate=" + SEND_RATE
-      }
-    }
-  };
-  ws.send(JSON.stringify(msg));
-  sentChunks++;
-  if (sentChunks === 1) addSys("マイク音声の送信を開始しました");
-  if (sentChunks % 10 === 0) updateStats();
+function doGet() {
+  return json_({ ok: true, message: 'g4live バックエンドは動作中です' });
 }
 
-function playPcm(b64) {
-  const bin = atob(b64);
-  const u8 = new Uint8Array(bin.length);
-  for (let i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
-  const int16 = new Int16Array(u8.buffer, 0, Math.floor(u8.length / 2));
-  const f32 = new Float32Array(int16.length);
-  for (let i = 0; i < int16.length; i++) f32[i] = int16[i] / 32768;
-  const buf = ctx.createBuffer(1, f32.length, RECV_RATE);
-  buf.copyToChannel(f32, 0);
-  const src = ctx.createBufferSource();
-  src.buffer = buf;
-  src.connect(ctx.destination);
-  const now = ctx.currentTime;
-  if (nextPlayTime < now) nextPlayTime = now + 0.02;
-  src.start(nextPlayTime);
-  nextPlayTime += buf.duration;
-  playingSources.add(src);
-  src.onended = () => playingSources.delete(src);
-}
-
-function stopPlayback() {
-  playingSources.forEach(s => { try { s.stop(); } catch (e) {} });
-  playingSources.clear();
-  nextPlayTime = 0;
-}
-
-async function handleMessage(event) {
-  let text = event.data;
-  if (typeof text !== "string") {
-    text = await event.data.text();
-  }
-  let response;
+function doPost(e) {
   try {
-    response = JSON.parse(text);
-  } catch (e) {
-    addSys("エラー：Geminiからの返事を読み取れませんでした。詳細：" + e, true);
-    return;
-  }
+    const req = JSON.parse(e.postData.contents);
+    const token = PropertiesService.getScriptProperties().getProperty('G4_TOKEN');
+    if (!token) return json_({ ok: false, error: '合言葉が未設定です。GASで「初期設定」を実行してください' });
+    if (req.token !== token) return json_({ ok: false, error: '合言葉が違います' });
 
-  if (response.setupComplete !== undefined) {
-    setupDone = true;
-    setStatus("接続成功。話しかけてください");
-    addSys("初期設定が完了しました");
-    return;
+    if (req.action === 'find_product') return json_(findProduct_(req));
+    if (req.action === 'save_memo') return json_(saveMemo_(req));
+    if (req.action === 'find_memo') return json_(findMemo_(req));
+    return json_({ ok: false, error: '不明な操作です：' + req.action });
+  } catch (err) {
+    return json_({ ok: false, error: 'サーバー側で失敗しました。詳細：' + err });
   }
+}
 
-  const sc = response.serverContent;
-  if (!sc) return;
+function json_(obj) {
+  return ContentService.createTextOutput(JSON.stringify(obj)).setMimeType(ContentService.MimeType.JSON);
+}
 
-  if (sc.interrupted) {
-    stopPlayback();
-    addSys("[割り込み] 再生を止めました");
+/** ゆらぎ吸収：全角半角・ひらがなカタカナ・大文字小文字・記号スペースを揃える */
+function norm_(s) {
+  let t = String(s == null ? '' : s).normalize('NFKC').toLowerCase();
+  t = t.replace(/[\u3041-\u3096]/g, function (c) {
+    return String.fromCharCode(c.charCodeAt(0) + 0x60);
+  });
+  return t.replace(/[\s\u3000\-_・*\/()（）【】\[\]「」、。,.]/g, '');
+}
+
+function bigrams_(s) {
+  const set = {};
+  for (let i = 0; i < s.length - 1; i++) set[s.substr(i, 2)] = true;
+  return set;
+}
+
+function splitKeywords_(s) {
+  return String(s || '').split(/[\s\u3000,、]+/).map(norm_).filter(function (x) { return x; });
+}
+
+/** 商品検索（al_shohin：A=商品, E=商品名1, F=商品名2） */
+function findProduct_(req) {
+  const q = String(req.keywords || '');
+  const kws = splitKeywords_(q);
+  const qAll = kws.join('');
+  if (!qAll) return { ok: false, error: '検索キーワードが空です' };
+
+  const sh = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(SHEET_PRODUCT);
+  if (!sh) return { ok: false, error: 'シート「' + SHEET_PRODUCT + '」が見つかりません' };
+  const last = sh.getLastRow();
+  if (last < 2) return { ok: false, error: 'シート「' + SHEET_PRODUCT + '」にデータがありません' };
+
+  const rows = sh.getRange(2, 1, last - 1, 6).getValues();
+  const qBi = Object.keys(bigrams_(qAll));
+  const scored = [];
+  for (let i = 0; i < rows.length; i++) {
+    const text = norm_(rows[i][4]) + norm_(rows[i][5]);
+    if (!text) continue;
+    let hit = 0;
+    for (let k = 0; k < kws.length; k++) if (text.indexOf(kws[k]) >= 0) hit++;
+    let cover = 0;
+    if (qBi.length > 0) {
+      const tBi = bigrams_(text);
+      let c = 0;
+      for (let b = 0; b < qBi.length; b++) if (tBi[qBi[b]]) c++;
+      cover = c / qBi.length;
+    }
+    const hitRatio = hit / kws.length;
+    if (hit === 0 && cover < 0.5) continue;
+    scored.push({ score: cover + hitRatio * 0.5, code: String(rows[i][0]), name1: String(rows[i][4]), name2: String(rows[i][5]) });
   }
-  if (sc.modelTurn && sc.modelTurn.parts) {
-    for (const part of sc.modelTurn.parts) {
-      if (part.inlineData && part.inlineData.data) {
-        recvBytes += Math.floor(part.inlineData.data.length * 3 / 4);
-        playPcm(part.inlineData.data);
-      }
+  scored.sort(function (a, b) { return b.score - a.score; });
+  const top = scored.slice(0, MAX_CANDIDATES).map(function (r) {
+    return { code: r.code, name1: r.name1, name2: r.name2, score: Math.round(r.score * 100) / 100 };
+  });
+  return { ok: true, count: top.length, candidates: top };
+}
+
+/** メモ保存（g4live に1行追加） */
+function saveMemo_(req) {
+  const label = String(req.label || '').trim();
+  const location = String(req.location || '').trim();
+  if (!label || !location) return { ok: false, error: '商品名（label）と場所（location）が必要です' };
+  const codes = Array.isArray(req.codes) ? req.codes.map(String) : [];
+
+  const sh = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(SHEET_MEMO);
+  if (!sh) return { ok: false, error: 'シート「' + SHEET_MEMO + '」がありません。GASで「初期設定」を実行してください' };
+
+  const now = Utilities.formatDate(new Date(), 'Asia/Tokyo', 'yyyy-MM-dd HH:mm:ss');
+  const lock = LockService.getScriptLock();
+  lock.waitLock(10000);
+  try {
+    sh.appendRow([now, label, codes.join(','), location, String(req.utterance || '')]);
+  } finally {
+    lock.releaseLock();
+  }
+  return { ok: true, saved: { 日時: now, 商品名: label, 場所: location, 商品コード数: codes.length } };
+}
+
+/** メモ検索（新しい順に最大5件）。コードの一致、または呼び名・発話にキーワードが全部含まれる行 */
+function findMemo_(req) {
+  const codes = Array.isArray(req.codes) ? req.codes.map(String) : [];
+  const kws = splitKeywords_(req.keywords);
+  if (codes.length === 0 && kws.length === 0) return { ok: false, error: 'codes か keywords のどちらかが必要です' };
+
+  const sh = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(SHEET_MEMO);
+  if (!sh) return { ok: false, error: 'シート「' + SHEET_MEMO + '」がありません。GASで「初期設定」を実行してください' };
+  const last = sh.getLastRow();
+  if (last < 2) return { ok: true, found: false, message: '記録はまだありません' };
+
+  const start = Math.max(2, last - MAX_MEMO_SCAN + 1);
+  const rows = sh.getRange(start, 1, last - start + 1, 5).getValues();
+  const codeSet = {};
+  codes.forEach(function (c) { codeSet[c] = true; });
+
+  const hits = [];
+  for (let i = rows.length - 1; i >= 0 && hits.length < MAX_MEMO_RETURN; i--) {
+    const rowCodes = String(rows[i][2]).split(',');
+    let match = rowCodes.some(function (c) { return c && codeSet[c]; });
+    if (!match && kws.length > 0) {
+      const text = norm_(rows[i][1]) + norm_(rows[i][4]);
+      match = kws.every(function (k) { return text.indexOf(k) >= 0; });
+    }
+    if (match) {
+      const t = rows[i][0] instanceof Date ? Utilities.formatDate(rows[i][0], 'Asia/Tokyo', 'yyyy-MM-dd HH:mm:ss') : String(rows[i][0]);
+      hits.push({ 日時: t, 商品名: String(rows[i][1]), 場所: String(rows[i][3]), 発話: String(rows[i][4]) });
     }
   }
-  if (sc.inputTranscription && sc.inputTranscription.text) {
-    addTranscript("you", sc.inputTranscription.text);
-  }
-  if (sc.outputTranscription && sc.outputTranscription.text) {
-    addTranscript("gemini", sc.outputTranscription.text);
-  }
-  if (sc.turnComplete) {
-    addSys("（応答完了：音声受信 累計" + recvBytes + "バイト）");
-  }
-  updateStats();
+  if (hits.length === 0) return { ok: true, found: false, message: '該当する記録がありません' };
+  return { ok: true, found: true, memos_newest_first: hits };
 }
-
-async function start() {
-  const apiKey = elKey.value.trim();
-  if (!apiKey) {
-    addSys("エラー：APIキーが空です。キーを貼り付けてください", true);
-    return;
-  }
-  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-    addSys("エラー：このページではマイクを使えません。HTTPS（https://〜）のURLで開いているか確認してください", true);
-    return;
-  }
-
-  elStart.disabled = true;
-  setStatus("接続準備中...");
-  sentChunks = 0;
-  recvBytes = 0;
-  setupDone = false;
-  updateStats();
-
-  try {
-    ctx = new (window.AudioContext || window.webkitAudioContext)();
-    await ctx.resume();
-  } catch (e) {
-    addSys("エラー：音声の初期化に失敗しました。詳細：" + e, true);
-    elStart.disabled = false;
-    setStatus("未接続");
-    return;
-  }
-
-  try {
-    micStream = await navigator.mediaDevices.getUserMedia({
-      audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true }
-    });
-  } catch (e) {
-    addSys("エラー：マイクを使えませんでした。ブラウザのマイク許可を確認してください。詳細：" + e.name, true);
-    elStart.disabled = false;
-    setStatus("未接続");
-    return;
-  }
-
-  try {
-    const blobUrl = URL.createObjectURL(new Blob([workletCode], { type: "application/javascript" }));
-    await ctx.audioWorklet.addModule(blobUrl);
-    micNode = new AudioWorkletNode(ctx, "mic-processor");
-    micNode.port.onmessage = (e) => sendAudioChunk(e.data);
-    const source = ctx.createMediaStreamSource(micStream);
-    const mute = ctx.createGain();
-    mute.gain.value = 0;
-    source.connect(micNode);
-    micNode.connect(mute);
-    mute.connect(ctx.destination);
-  } catch (e) {
-    addSys("エラー：マイク処理の準備に失敗しました。詳細：" + e, true);
-    cleanup();
-    return;
-  }
-
-  try {
-    localStorage.setItem(KEY_STORAGE, apiKey);
-  } catch (e) {}
-
-  const url = "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent?key=" + encodeURIComponent(apiKey);
-  setStatus("Geminiに接続中...");
-  ws = new WebSocket(url);
-
-  ws.onopen = () => {
-    addSys("接続しました。初期設定を送信します");
-    ws.send(JSON.stringify({
-      setup: {
-        model: "models/" + MODEL_NAME,
-        generationConfig: {
-          responseModalities: ["AUDIO"]
-        },
-        inputAudioTranscription: {},
-        outputAudioTranscription: {}
-      }
-    }));
-    elStop.disabled = false;
-  };
-  ws.onmessage = handleMessage;
-  ws.onerror = () => {
-    addSys("エラー：Geminiとの通信でエラーが起きました。キー・通信状態を確認してください", true);
-  };
-  ws.onclose = (e) => {
-    addSys("切断されました（コード：" + e.code + "／理由：" + (e.reason || "なし") + "）", e.code !== 1000);
-    cleanup();
-  };
-}
-
-function cleanup() {
-  setupDone = false;
-  stopPlayback();
-  if (micNode) { try { micNode.disconnect(); } catch (e) {} micNode = null; }
-  if (micStream) { micStream.getTracks().forEach(t => t.stop()); micStream = null; }
-  if (ctx) { try { ctx.close(); } catch (e) {} ctx = null; }
-  if (ws) { try { ws.close(); } catch (e) {} ws = null; }
-  elStart.disabled = false;
-  elStop.disabled = true;
-  setStatus("未接続");
-  updateStats();
-}
-
-elStart.addEventListener("click", start);
-elStop.addEventListener("click", () => { addSys("切断します"); cleanup(); });
-elClear.addEventListener("click", () => {
-  try { localStorage.removeItem(KEY_STORAGE); } catch (e) {}
-  elKey.value = "";
-  addSys("保存したキーを消しました");
-});
-</script>
-</body>
-</html>
