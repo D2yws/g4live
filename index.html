@@ -552,8 +552,15 @@ async function start() {
         responseModalities: ["AUDIO"]
       },
       inputAudioTranscription: {},
-      outputAudioTranscription: {}
+      outputAudioTranscription: {},
+      // 回り込みで自分の声に反応して再生を止める問題への対策：発話の開始を検出する感度を下げる（既定はHIGH）
+      realtimeInputConfig: {
+        automaticActivityDetection: {
+          startOfSpeechSensitivity: "START_SENSITIVITY_LOW"
+        }
+      }
     };
+    diag("設定：発話の開始の検出感度=LOW（既定はHIGH）");
     if (useSheet || useSb) {
       setup.systemInstruction = { parts: [{ text: SYSTEM_PROMPT }] };
       setup.tools = [{ functionDeclarations: TOOL_DECLARATIONS }];
