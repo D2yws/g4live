@@ -1,0 +1,345 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Gemini 4 Live スマホテスト</title>
+<style>
+  body { font-family: sans-serif; margin: 0; padding: 16px; background: #111; color: #eee; }
+  h1 { font-size: 18px; margin: 0 0 12px; }
+  label { display: block; font-size: 13px; margin-bottom: 4px; color: #aaa; }
+  input[type=password] { width: 100%; box-sizing: border-box; padding: 10px; font-size: 16px; border-radius: 6px; border: 1px solid #444; background: #222; color: #eee; }
+  .row { display: flex; gap: 8px; margin: 12px 0; }
+  button { flex: 1; padding: 14px; font-size: 16px; border: 0; border-radius: 8px; background: #2d6cdf; color: #fff; }
+  button.sub { background: #444; }
+  button:disabled { opacity: 0.4; }
+  #status { padding: 8px 0; font-size: 14px; color: #8f8; }
+  #stats { font-size: 12px; color: #999; padding-bottom: 8px; }
+  #log { border-top: 1px solid #333; padding-top: 8px; font-size: 15px; line-height: 1.6; }
+  .you { color: #9cf; }
+  .gemini { color: #fc9; }
+  .sys { color: #999; font-size: 12px; }
+  .err { color: #f88; }
+</style>
+</head>
+<body>
+<h1>Gemini 4 Live スマホテスト</h1>
+
+<label for="key">Gemini APIキー（このスマホの中にだけ保存されます）</label>
+<input type="password" id="key" autocomplete="off" placeholder="AIza...">
+
+<div class="row">
+  <button id="btnStart">接続して話す</button>
+  <button id="btnStop" class="sub" disabled>切断</button>
+</div>
+<div class="row">
+  <button id="btnClear" class="sub">保存したキーを消す</button>
+</div>
+
+<div id="status">未接続</div>
+<div id="stats"></div>
+<div id="log"></div>
+
+<script>
+const MODEL_NAME = "gemini-4-live";
+const SEND_RATE = 16000;
+const RECV_RATE = 24000;
+const KEY_STORAGE = "gemini4live_api_key";
+
+let ws = null;
+let ctx = null;
+let micStream = null;
+let micNode = null;
+let setupDone = false;
+let nextPlayTime = 0;
+let playingSources = new Set();
+let sentChunks = 0;
+let recvBytes = 0;
+let lastSpeaker = null;
+let currentLine = null;
+
+const elKey = document.getElementById("key");
+const elStart = document.getElementById("btnStart");
+const elStop = document.getElementById("btnStop");
+const elClear = document.getElementById("btnClear");
+const elStatus = document.getElementById("status");
+const elStats = document.getElementById("stats");
+const elLog = document.getElementById("log");
+
+try {
+  const saved = localStorage.getItem(KEY_STORAGE);
+  if (saved) elKey.value = saved;
+} catch (e) {
+  addSys("注意：このブラウザではキーを保存できませんでした。毎回貼り付けてください。");
+}
+
+function addSys(text, isErr) {
+  const d = document.createElement("div");
+  d.className = isErr ? "err" : "sys";
+  d.textContent = text;
+  elLog.prepend(d);
+  lastSpeaker = null;
+}
+
+function setStatus(text) {
+  elStatus.textContent = text;
+}
+
+function updateStats() {
+  elStats.textContent = "マイク送信：" + sentChunks + "回 ／ 音声受信：" + recvBytes + "バイト";
+}
+
+function addTranscript(who, text) {
+  if (lastSpeaker !== who || !currentLine) {
+    currentLine = document.createElement("div");
+    currentLine.className = who;
+    currentLine.textContent = (who === "you" ? "[あなた] " : "[Gemini] ");
+    elLog.prepend(currentLine);
+    lastSpeaker = who;
+  }
+  currentLine.textContent += text;
+}
+
+// マイク処理（16kHz・16bit PCMに変換して送る）
+const workletCode = `
+class MicProcessor extends AudioWorkletProcessor {
+  constructor() {
+    super();
+    this.ratio = sampleRate / ${SEND_RATE};
+    this.pos = 0;
+    this.acc = 0;
+    this.cnt = 0;
+    this.out = new Int16Array(1024);
+    this.n = 0;
+  }
+  process(inputs) {
+    const ch = inputs[0][0];
+    if (!ch) return true;
+    for (let i = 0; i < ch.length; i++) {
+      this.acc += ch[i];
+      this.cnt++;
+      this.pos += 1;
+      if (this.pos >= this.ratio) {
+        this.pos -= this.ratio;
+        let v = this.acc / this.cnt;
+        this.acc = 0;
+        this.cnt = 0;
+        v = Math.max(-1, Math.min(1, v));
+        this.out[this.n++] = v < 0 ? v * 0x8000 : v * 0x7FFF;
+        if (this.n === this.out.length) {
+          this.port.postMessage(this.out.buffer.slice(0));
+          this.n = 0;
+        }
+      }
+    }
+    return true;
+  }
+}
+registerProcessor("mic-processor", MicProcessor);
+`;
+
+function bufToBase64(buf) {
+  const bytes = new Uint8Array(buf);
+  let bin = "";
+  for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+  return btoa(bin);
+}
+
+function sendAudioChunk(buf) {
+  if (!ws || ws.readyState !== WebSocket.OPEN || !setupDone) return;
+  const msg = {
+    realtimeInput: {
+      audio: {
+        data: bufToBase64(buf),
+        mimeType: "audio/pcm;rate=" + SEND_RATE
+      }
+    }
+  };
+  ws.send(JSON.stringify(msg));
+  sentChunks++;
+  if (sentChunks === 1) addSys("マイク音声の送信を開始しました");
+  if (sentChunks % 10 === 0) updateStats();
+}
+
+function playPcm(b64) {
+  const bin = atob(b64);
+  const u8 = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
+  const int16 = new Int16Array(u8.buffer, 0, Math.floor(u8.length / 2));
+  const f32 = new Float32Array(int16.length);
+  for (let i = 0; i < int16.length; i++) f32[i] = int16[i] / 32768;
+  const buf = ctx.createBuffer(1, f32.length, RECV_RATE);
+  buf.copyToChannel(f32, 0);
+  const src = ctx.createBufferSource();
+  src.buffer = buf;
+  src.connect(ctx.destination);
+  const now = ctx.currentTime;
+  if (nextPlayTime < now) nextPlayTime = now + 0.02;
+  src.start(nextPlayTime);
+  nextPlayTime += buf.duration;
+  playingSources.add(src);
+  src.onended = () => playingSources.delete(src);
+}
+
+function stopPlayback() {
+  playingSources.forEach(s => { try { s.stop(); } catch (e) {} });
+  playingSources.clear();
+  nextPlayTime = 0;
+}
+
+async function handleMessage(event) {
+  let text = event.data;
+  if (typeof text !== "string") {
+    text = await event.data.text();
+  }
+  let response;
+  try {
+    response = JSON.parse(text);
+  } catch (e) {
+    addSys("エラー：Geminiからの返事を読み取れませんでした。詳細：" + e, true);
+    return;
+  }
+
+  if (response.setupComplete !== undefined) {
+    setupDone = true;
+    setStatus("接続成功。話しかけてください");
+    addSys("初期設定が完了しました");
+    return;
+  }
+
+  const sc = response.serverContent;
+  if (!sc) return;
+
+  if (sc.interrupted) {
+    stopPlayback();
+    addSys("[割り込み] 再生を止めました");
+  }
+  if (sc.modelTurn && sc.modelTurn.parts) {
+    for (const part of sc.modelTurn.parts) {
+      if (part.inlineData && part.inlineData.data) {
+        recvBytes += Math.floor(part.inlineData.data.length * 3 / 4);
+        playPcm(part.inlineData.data);
+      }
+    }
+  }
+  if (sc.inputTranscription && sc.inputTranscription.text) {
+    addTranscript("you", sc.inputTranscription.text);
+  }
+  if (sc.outputTranscription && sc.outputTranscription.text) {
+    addTranscript("gemini", sc.outputTranscription.text);
+  }
+  if (sc.turnComplete) {
+    addSys("（応答完了：音声受信 累計" + recvBytes + "バイト）");
+  }
+  updateStats();
+}
+
+async function start() {
+  const apiKey = elKey.value.trim();
+  if (!apiKey) {
+    addSys("エラー：APIキーが空です。キーを貼り付けてください", true);
+    return;
+  }
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+    addSys("エラー：このページではマイクを使えません。HTTPS（https://〜）のURLで開いているか確認してください", true);
+    return;
+  }
+
+  elStart.disabled = true;
+  setStatus("接続準備中...");
+  sentChunks = 0;
+  recvBytes = 0;
+  setupDone = false;
+  updateStats();
+
+  try {
+    ctx = new (window.AudioContext || window.webkitAudioContext)();
+    await ctx.resume();
+  } catch (e) {
+    addSys("エラー：音声の初期化に失敗しました。詳細：" + e, true);
+    elStart.disabled = false;
+    setStatus("未接続");
+    return;
+  }
+
+  try {
+    micStream = await navigator.mediaDevices.getUserMedia({
+      audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true }
+    });
+  } catch (e) {
+    addSys("エラー：マイクを使えませんでした。ブラウザのマイク許可を確認してください。詳細：" + e.name, true);
+    elStart.disabled = false;
+    setStatus("未接続");
+    return;
+  }
+
+  try {
+    const blobUrl = URL.createObjectURL(new Blob([workletCode], { type: "application/javascript" }));
+    await ctx.audioWorklet.addModule(blobUrl);
+    micNode = new AudioWorkletNode(ctx, "mic-processor");
+    micNode.port.onmessage = (e) => sendAudioChunk(e.data);
+    const source = ctx.createMediaStreamSource(micStream);
+    const mute = ctx.createGain();
+    mute.gain.value = 0;
+    source.connect(micNode);
+    micNode.connect(mute);
+    mute.connect(ctx.destination);
+  } catch (e) {
+    addSys("エラー：マイク処理の準備に失敗しました。詳細：" + e, true);
+    cleanup();
+    return;
+  }
+
+  try {
+    localStorage.setItem(KEY_STORAGE, apiKey);
+  } catch (e) {}
+
+  const url = "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent?key=" + encodeURIComponent(apiKey);
+  setStatus("Geminiに接続中...");
+  ws = new WebSocket(url);
+
+  ws.onopen = () => {
+    addSys("接続しました。初期設定を送信します");
+    ws.send(JSON.stringify({
+      setup: {
+        model: "models/" + MODEL_NAME,
+        responseModalities: ["AUDIO"],
+        inputAudioTranscription: {},
+        outputAudioTranscription: {}
+      }
+    }));
+    elStop.disabled = false;
+  };
+  ws.onmessage = handleMessage;
+  ws.onerror = () => {
+    addSys("エラー：Geminiとの通信でエラーが起きました。キー・通信状態を確認してください", true);
+  };
+  ws.onclose = (e) => {
+    addSys("切断されました（コード：" + e.code + "／理由：" + (e.reason || "なし") + "）", e.code !== 1000);
+    cleanup();
+  };
+}
+
+function cleanup() {
+  setupDone = false;
+  stopPlayback();
+  if (micNode) { try { micNode.disconnect(); } catch (e) {} micNode = null; }
+  if (micStream) { micStream.getTracks().forEach(t => t.stop()); micStream = null; }
+  if (ctx) { try { ctx.close(); } catch (e) {} ctx = null; }
+  if (ws) { try { ws.close(); } catch (e) {} ws = null; }
+  elStart.disabled = false;
+  elStop.disabled = true;
+  setStatus("未接続");
+  updateStats();
+}
+
+elStart.addEventListener("click", start);
+elStop.addEventListener("click", () => { addSys("切断します"); cleanup(); });
+elClear.addEventListener("click", () => {
+  try { localStorage.removeItem(KEY_STORAGE); } catch (e) {}
+  elKey.value = "";
+  addSys("保存したキーを消しました");
+});
+</script>
+</body>
+</html>
