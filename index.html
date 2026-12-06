@@ -24,7 +24,7 @@
 </style>
 </head>
 <body>
-<h1>Gemini 4 Live 忘備録アシスタント <span style="font-size:13px;color:#8cf">v1.19</span></h1>
+<h1>Gemini 4 Live 忘備録アシスタント <span style="font-size:13px;color:#8cf">v1.20</span></h1>
 
 <div style="font-size:13px;margin:0 0 8px;"><a href="scan.html" style="color:#8cf">📷 バーコードスキャナーはこちら（別ページ）</a></div>
 
@@ -110,10 +110,16 @@ const SYSTEM_PROMPT = [
   "・挨拶、前置き、復唱、お礼、言い訳は言わない。文末は「〜だよ」「〜です」で短く切る",
   "・「確認します」「調べます」で返事を終わらせない。ツールを呼び、結果を答えるところまでを1回の返事で完結させる",
   "・「わかりません」「知りません」だけで終わらない。見つからないときは「記録がありません」と言い、近い候補があれば続けて言う",
-  "・聞き返すのは、本当に判断できないときだけ。1回につき1つだけ聞く",
+  "・商品名・コード・バーコードを聞き返さない（「正確な名前かコードを教えてください」は禁止）。聞き返してよいのは、場所が分からないときと、候補を確認するときだけ。1回につき1つだけ聞く",
   "",
   "【共通言語（この会社の言い方）】",
   glossaryText(),
+  "",
+  "【商品名の扱い（最重要）】",
+  "・商品名はあいまいでよい。音声認識は聞き間違える（例：「ナノタオル」が「ナノタワル」になる）ので、聞こえたままの言葉を、考え込まずにすぐ find_product に渡す。明らかな聞き間違いは近い言葉に直してよい",
+  "・find_product は、表記ゆれ・聞き間違いを考慮して、近い順に候補を返す。結果が返ったら、先頭の候補を「○○ですか？」と1回だけ確認して進める。ユーザーが「うん」「そう」などと言ったら次へ進む",
+  "・近さが低い（0.3未満）、または上位が別々の商品のときは、上位2〜3個の名前を言って「どれ？」と聞く",
+  "・候補が見つからなくても止まらない。聞こえた呼び名のまま save_memo で記録する（codes は空でよい）。「商品は特定できないので、呼び名で記録しました」と1文で伝える",
   "",
   "■ 物を置いた・移した場所を言われたとき（例：「ちいかわハンカチを2階に避難した」）",
   "1. find_product で商品を探す（keywords は聞こえた商品名をスペース区切りで渡す。例：「ちいかわ ハンカチ」）",
@@ -133,11 +139,11 @@ const SYSTEM_PROMPT = [
   "3. 該当が0件のときは「その場所の記録はありません」と答える。「全部は分かりません」とは答えない。履歴は全件を調べた結果である",
   "",
   "■ 探しても0件だったとき",
-  "・find_product が0件のときは、キーワードを減らして（例：「ちいかわ ハンカチ」→「ちいかわ」）1回だけ探し直す。それでも0件なら「その商品は見つかりません」と答える",
+  "・find_product が0件のときは、上の「商品名の扱い」のとおり、呼び名のまま保存する（場所を聞かれたときは、呼び名で find_memo を呼ぶ）。「見つかりません」だけで終わらない",
   "",
   "■ 注意",
   "・色違いなど同じシリーズの候補が複数あるときは、まとめて扱ってよい（codes に全部入れる）",
-  "・まったく別の商品が混ざって判断できないときだけ、短く聞き返す",
+  "・まったく別の商品が混ざるときは、上位2〜3個の名前を言って「どれ？」と聞く",
   "・codes は 0 から始まる番号も文字列のまま渡す",
   "・ツールがエラーを返したら、エラーの内容を短く伝える。同じ操作を何度も繰り返さない"
 ].join("\n");
@@ -145,7 +151,7 @@ const SYSTEM_PROMPT = [
 const TOOL_DECLARATIONS = [
   {
     name: "find_product",
-    description: "商品マスタから、商品名・商品コード・JANのどれからでも商品を探す。コードかJANが完全一致すればその商品だけが返る。結果の candidates に商品コード・商品名1・商品名2が入る。商品名は表記ゆれ（ひらがな・カタカナ・半角）を自動で吸収する。",
+    description: "商品マスタから、商品名・商品コード・JANのどれからでも商品を探す。コードかJANが完全一致すればその商品だけが返る。結果の candidates に商品コード・商品名1・商品名2が入る。商品名は表記ゆれ・音声の聞き間違いを考慮して、近い順（近さ付き）に候補が返る。聞こえた言葉をそのまま渡してよい。",
     parameters: {
       type: "OBJECT",
       properties: { keywords: { type: "STRING", description: "商品名のキーワード、商品コード、またはJAN。スペース区切り。例：ちいかわ ハンカチ ／ 085685 ／ 4573256436023" } },
@@ -450,6 +456,76 @@ async function callSupabaseRpc(fn, body, label) {
   } finally { clearTimeout(timer); }
 }
 
+// =====================================================================
+// 商品名のあいまい検索（聞き間違い・表記ゆれ対策）
+// 全文・各単語・語頭の断片を並行して検索 → 合体 → 音の近さで並べ替える
+// =====================================================================
+function foldKana(str) {
+  return String(str == null ? "" : str).normalize("NFKC").toLowerCase()
+    .replace(/[\u30a1-\u30f6]/g, ch => String.fromCharCode(ch.charCodeAt(0) - 0x60))
+    .replace(/[\s\u3000・\-－ー_、。,.「」『』()（）]/g, "");
+}
+function bigramsOf(t) { const r = []; if (t.length < 2) return t ? [t] : []; for (let i = 0; i < t.length - 1; i++) r.push(t.substr(i, 2)); return r; }
+function nearScore(q, t) {
+  const A = bigramsOf(q), B = bigramsOf(t);
+  if (!A.length || !B.length) return { cover: 0, dice: 0 };
+  const m = new Map(); for (const x of B) m.set(x, (m.get(x) || 0) + 1);
+  let hit = 0; for (const x of A) { const c = m.get(x) || 0; if (c > 0) { hit++; m.set(x, c - 1); } }
+  return { cover: hit / A.length, dice: 2 * hit / (A.length + B.length) };
+}
+function candText(c) {
+  if (c == null) return "";
+  if (typeof c !== "object") return String(c);
+  return Object.values(c).filter(v => (typeof v === "string" || typeof v === "number") && !/^\d+$/.test(String(v))).join(" ");
+}
+function candsOf(r) { return Array.isArray(r) ? r : (r && Array.isArray(r.candidates) ? r.candidates : []); }
+function queryVariants(kw) {
+  const norm = String(kw || "").normalize("NFKC").trim();
+  const tokens = norm.split(/\s+/).filter(Boolean);
+  const set = [];
+  const add = v => { v = v.trim(); if (v.length >= 2 && set.indexOf(v) < 0) set.push(v); };
+  add(norm);
+  for (const t of tokens) add(t);
+  for (const t of tokens) if (t.length >= 4) { add(t.slice(0, 2)); add(t.slice(0, 3)); }
+  return set.slice(0, 6);
+}
+async function fuzzyFindProduct(kw) {
+  const keywords = String(kw || "").trim();
+  if (/^[\d\s\-]+$/.test(keywords)) return await callSupabaseRpc("g4_find_product", { keywords: keywords }, "商品検索");
+  const variants = queryVariants(keywords);
+  if (!variants.length) return await callSupabaseRpc("g4_find_product", { keywords: keywords }, "商品検索");
+  addSys("[あいまい検索] 検索語：" + variants.join(" ／ "), false, true);
+  const rs = await Promise.all(variants.map(v => callSupabaseRpc("g4_find_product", { keywords: v }, "商品検索「" + v + "」")));
+  const okRs = rs.filter(r => r && r.ok !== false);
+  if (!okRs.length) return rs[0];
+  const merged = new Map();
+  for (const r of okRs) for (const c of candsOf(r)) { const k = JSON.stringify(c); if (!merged.has(k)) merged.set(k, c); }
+  const tokens = keywords.normalize("NFKC").split(/\s+/).filter(Boolean).map(foldKana).filter(Boolean);
+  const q = tokens.join("");
+  const ranked = [];
+  for (const c of merged.values()) {
+    const t = foldKana(candText(c));
+    const sc = nearScore(q, t);
+    const tokHit = tokens.length ? tokens.filter(x => t.indexOf(x) >= 0).length / tokens.length : 0;
+    const score = 0.5 * sc.cover + 0.3 * sc.dice + 0.2 * tokHit;
+    ranked.push({ c: c, score: score });
+  }
+  ranked.sort((a, b) => b.score - a.score);
+  const top = ranked.filter(x => x.score >= 0.15).slice(0, 6).map(x => {
+    const near = Math.round(x.score * 100) / 100;
+    return (x.c && typeof x.c === "object" && !Array.isArray(x.c)) ? Object.assign({}, x.c, { "近さ": near }) : { "候補": x.c, "近さ": near };
+  });
+  const base = (okRs[0] && typeof okRs[0] === "object" && !Array.isArray(okRs[0])) ? Object.assign({}, okRs[0]) : {};
+  base.ok = true;
+  base.candidates = top;
+  if ("count" in base) base.count = top.length;
+  base.note = top.length
+    ? "音声の聞き間違い・表記ゆれを考慮して、近い順に並べた候補。聞き返さず、先頭を「○○ですか？」と1回だけ確認して進める。近さが0.3未満なら、上位2〜3個の名前を言って「どれ？」と聞く"
+    : "近い商品は見つからなかった。商品名や番号を聞き返さず、聞こえた呼び名のまま save_memo で記録してよい（codes は空でよい）";
+  addSys("[あいまい検索] 検索" + variants.length + "本→候補" + merged.size + "件→近い順に" + top.length + "件", false, true);
+  return base;
+}
+
 // ツール名 → Supabaseの関数名と日本語名、引数の組み立て
 function supabaseCall(name, a) {
   a = a || {};
@@ -492,7 +568,7 @@ function hasSupabase() { return !!(elSbUrl.value.trim() && elSbKey.value.trim())
 // 実戦集計（ツール呼び出しと会話を自動で記録。ボタンでクリップボードにコピー）
 // =====================================================================
 const USAGE_STORAGE = "gemini4live_usage";
-let turnYou = "", turnGem = "";
+let turnYou = "", turnGem = "", turnTools = [];
 function loadUsage() {
   try {
     const u = JSON.parse(localStorage.getItem(USAGE_STORAGE) || "null");
@@ -524,21 +600,23 @@ function logToolUse(name, rawArgs, args, result, ms) {
     name: name, raw: rawArgs, args: JSON.stringify(args || {}),
     ok: ok, err: ok ? "" : String(result && result.error || "").slice(0, 80),
     count: ok ? countOf(result) : null, ms: ms,
-    sample: JSON.stringify(result).slice(0, 120)
+    sample: JSON.stringify(result).slice(0, 120),
+    top: (result && Array.isArray(result.candidates)) ? result.candidates.slice(0, 3).map(c => candText(c).slice(0, 28) + "(" + (c && c["近さ"] !== undefined ? c["近さ"] : "-") + ")").join(" / ") : ""
   });
+  turnTools.push(name);
   saveUsage(u);
 }
 function flushTurn() {
-  const y = turnYou.trim(), g = turnGem.trim();
-  turnYou = ""; turnGem = "";
-  if (!y && !g) return;
+  const y = turnYou.trim(), g = turnGem.trim(), tl = turnTools.join("+");
+  turnYou = ""; turnGem = ""; turnTools = [];
+  if (!y && !g && !tl) return;
   const u = loadUsage();
-  u.turns.push({ t: new Date().toISOString().slice(5, 16).replace("T", " "), you: y.slice(0, 120), gemini: g.slice(0, 160) });
+  u.turns.push({ t: new Date().toISOString().slice(5, 16).replace("T", " "), you: y.slice(0, 120), gemini: g.slice(0, 160), tools: tl });
   saveUsage(u);
 }
 function buildSummary() {
   const u = loadUsage(), T = u.tools, R = u.turns, L = [];
-  L.push("【実戦集計 v1.19】ツール呼び出し " + T.length + "回／会話 " + R.length + "ターン");
+  L.push("【実戦集計 v1.20】ツール呼び出し " + T.length + "回／会話 " + R.length + "ターン");
   const by = {};
   for (const e of T) {
     const b = by[e.name] || (by[e.name] = { n: 0, zero: 0, fail: 0, unk: 0, ms: 0 });
@@ -561,8 +639,13 @@ function buildSummary() {
   for (const r of ng.slice(-10)) L.push("・Q：" + r.you + " ／A：" + r.gemini);
   const unk = T.filter(e => e.ok && e.count === null && e.name !== "save_memo").slice(-3);
   if (unk.length) { L.push(""); L.push("【件数を判定できなかった結果の例】"); for (const e of unk) L.push("・" + e.name + " → " + e.sample); }
+  const fp = T.filter(e => e.name === "find_product").slice(-12);
+  L.push(""); L.push("【商品検索：聞いた言葉 → 返した上位候補（近さ）】" + (fp.length ? "" : " なし"));
+  for (const e of fp) L.push("・" + e.raw + " → " + (e.top || "候補なし"));
+  const noTool = R.filter(r => r.you && !r.tools);
+  L.push(""); L.push("【ツールを呼ばずに答えたターン】" + noTool.length + "／" + R.length);
   L.push(""); L.push("【直近の会話】");
-  for (const r of R.slice(-15)) L.push("・Q：" + r.you + " ／A：" + r.gemini);
+  for (const r of R.slice(-15)) L.push("・Q：" + r.you + " ／A：" + r.gemini + " ［" + (r.tools ? "ツール：" + r.tools : "ツールなし") + "］");
   return L.join("\n");
 }
 async function copyText(text) {
@@ -602,7 +685,7 @@ async function handleToolCall(toolCall) {
     let result;
     const sb = supabaseCall(fc.name, fc.args);
     if (sb && hasSupabase()) {
-      result = await callSupabaseRpc(sb.fn, sb.body, sb.label);
+      result = (fc.name === "find_product") ? await fuzzyFindProduct(fc.args.keywords) : await callSupabaseRpc(sb.fn, sb.body, sb.label);
     } else if (fc.name === "find_product" || fc.name === "save_memo" || fc.name === "find_memo") {
       addSys("Supabase未入力のため、スプシ連携（GAS）で行います", false, true);
       result = await callGas(fc.name, fc.args || {});
