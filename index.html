@@ -129,6 +129,15 @@ let micStream = null;
 let micNode = null;
 let setupDone = false;
 let nextPlayTime = 0;
+
+// ---- 診断（動作は変えない。ログを出すだけ） ----
+const DIAG = true;
+let diagRecent = [];      // 直近のマイク音量（1チャンクあたり約0.064秒、16個で約1秒）
+let diagEchoMax = 0;      // AIが話している間のマイク最大音量
+let diagInterrupts = 0;   // 割り込みの回数
+function aiSpeaking() { return !!ctx && nextPlayTime > ctx.currentTime; }
+function diag(text) { if (DIAG) addSys("[診断] " + text); }
+function pct(v) { return (v * 100).toFixed(1) + "%"; }
 let playingSources = new Set();
 let sentChunks = 0;
 let recvBytes = 0;
@@ -235,6 +244,15 @@ function bufToBase64(buf) {
 
 function sendAudioChunk(buf) {
   if (!ws || ws.readyState !== WebSocket.OPEN || !setupDone) return;
+  if (DIAG) {
+    const a = new Int16Array(buf);
+    let sum = 0;
+    for (let i = 0; i < a.length; i++) sum += a[i] * a[i];
+    const rms = Math.sqrt(sum / a.length) / 32768;
+    diagRecent.push(rms);
+    if (diagRecent.length > 16) diagRecent.shift();
+    if (aiSpeaking() && rms > diagEchoMax) diagEchoMax = rms;
+  }
   const msg = {
     realtimeInput: {
       audio: {
@@ -413,6 +431,10 @@ async function handleMessage(event) {
   if (!sc) return;
 
   if (sc.interrupted) {
+    diagInterrupts++;
+    const remain = ctx ? Math.max(0, nextPlayTime - ctx.currentTime) : 0;
+    diag("割り込み#" + diagInterrupts + "：AI再生中=" + (aiSpeaking() ? "はい" : "いいえ") +
+      "／AI音声の残り=" + remain.toFixed(1) + "秒／直近約1秒のマイク最大音量=" + pct(Math.max(0, ...diagRecent)));
     stopPlayback();
     addSys("[割り込み] 再生を止めました");
   }
@@ -425,6 +447,7 @@ async function handleMessage(event) {
     }
   }
   if (sc.inputTranscription && sc.inputTranscription.text) {
+    if (aiSpeaking()) diag("AI再生中に認識された入力：「" + sc.inputTranscription.text + "」");
     addTranscript("you", sc.inputTranscription.text);
   }
   if (sc.outputTranscription && sc.outputTranscription.text) {
@@ -432,6 +455,8 @@ async function handleMessage(event) {
   }
   if (sc.turnComplete) {
     addSys("（応答完了：音声受信 累計" + recvBytes + "バイト）");
+    diag("集計：AI再生中のマイク最大音量=" + pct(diagEchoMax) + "／割り込み累計=" + diagInterrupts + "回");
+    diagEchoMax = 0;
   }
   updateStats();
 }
@@ -455,6 +480,9 @@ async function start() {
   setStatus("接続準備中...");
   sentChunks = 0;
   recvBytes = 0;
+  diagRecent = [];
+  diagEchoMax = 0;
+  diagInterrupts = 0;
   setupDone = false;
   updateStats();
 
@@ -477,6 +505,14 @@ async function start() {
     elStart.disabled = false;
     setStatus("未接続");
     return;
+  }
+  try {
+    const st = micStream.getAudioTracks()[0].getSettings();
+    diag("マイク設定：エコー除去=" + st.echoCancellation + "／ノイズ抑制=" + st.noiseSuppression +
+      "／自動ゲイン=" + st.autoGainControl + "／サンプル周波数=" + st.sampleRate);
+    diag("端末：" + navigator.userAgent.slice(0, 100) + "／再生側=" + ctx.sampleRate + "Hz");
+  } catch (e) {
+    diag("マイク設定の取得に失敗：" + e);
   }
 
   try {
