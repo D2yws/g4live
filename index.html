@@ -3,11 +3,12 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Gemini 4 Live スマホテスト v1.5</title>
+<title>Gemini 4 Live スマホテスト v1.6</title>
 <style>
   body { font-family: sans-serif; margin: 0; padding: 16px; background: #111; color: #eee; }
   h1 { font-size: 18px; margin: 0 0 12px; }
   label { display: block; font-size: 13px; margin: 10px 0 4px; color: #aaa; }
+  select { width: 100%; box-sizing: border-box; padding: 10px; font-size: 16px; border-radius: 6px; border: 1px solid #444; background: #222; color: #eee; }
   input[type=password], input[type=text] { width: 100%; box-sizing: border-box; padding: 10px; font-size: 16px; border-radius: 6px; border: 1px solid #444; background: #222; color: #eee; }
   .row { display: flex; gap: 8px; margin: 12px 0; }
   button { flex: 1; padding: 14px; font-size: 16px; border: 0; border-radius: 8px; background: #2d6cdf; color: #fff; }
@@ -24,7 +25,7 @@
 </style>
 </head>
 <body>
-<h1>Gemini 4 Live スマホテスト <span style="font-size:13px;color:#8cf">v1.5</span></h1>
+<h1>Gemini 4 Live スマホテスト <span style="font-size:13px;color:#8cf">v1.6</span></h1>
 
 <label for="key">Gemini APIキー（このスマホの中にだけ保存されます）</label>
 <input type="password" id="key" autocomplete="off" placeholder="AIza...">
@@ -40,6 +41,12 @@
 
 <label for="tok">スプシ連携の合言葉（GASの初期設定で表示されたもの）</label>
 <input type="password" id="tok" autocomplete="off" placeholder="合言葉">
+
+<label for="route">AIの声の再生経路（切り替えて比較するため。既定はv1.4と同じ直接再生）</label>
+<select id="route">
+  <option value="direct">直接再生（v1.4と同じ）</option>
+  <option value="audio">audio要素経由（v1.5）</option>
+</select>
 
 <div class="row">
   <button id="btnStart">接続して話す</button>
@@ -58,6 +65,7 @@ const MODEL_NAME = "gemini-4-live";
 const SEND_RATE = 16000;
 const RECV_RATE = 24000;
 const KEY_STORAGE = "gemini4live_api_key";
+const ROUTE_STORAGE = "gemini4live_route";
 const GAS_STORAGE = "gemini4live_gas_url";
 const TOK_STORAGE = "gemini4live_gas_token";
 const SBURL_STORAGE = "gemini4live_sb_url";
@@ -131,7 +139,7 @@ let setupDone = false;
 let nextPlayTime = 0;
 
 // ---- 診断（動作は変えない。ログを出すだけ） ----
-const APP_VERSION = "v1.5";
+const APP_VERSION = "v1.6";
 // ---- 再生経路：AIの声を <audio> 要素経由で鳴らす（ブラウザがエコー除去の基準にしやすい経路）----
 let playbackDest = null;  // AudioContext の出力を MediaStream に変換するノード
 let speakerEl = null;     // 実際に鳴らす <audio> 要素
@@ -181,6 +189,14 @@ const elSbUrl = document.getElementById("sburl");
 const elSbKey = document.getElementById("sbkey");
 const elGas = document.getElementById("gas");
 const elTok = document.getElementById("tok");
+const elRoute = document.getElementById("route");
+try {
+  const savedRoute = localStorage.getItem(ROUTE_STORAGE);
+  if (savedRoute) elRoute.value = savedRoute;
+} catch (e) {}
+elRoute.addEventListener("change", () => {
+  try { localStorage.setItem(ROUTE_STORAGE, elRoute.value); } catch (e) {}
+});
 const elStart = document.getElementById("btnStart");
 const elStop = document.getElementById("btnStop");
 const elClear = document.getElementById("btnClear");
@@ -456,7 +472,7 @@ async function handleMessage(event) {
 
   if (response.voiceActivity) {
     diag("サーバーが音声を検出：" + (response.voiceActivity.type || "?") + "／AI再生中=" +
-      (aiSpeaking() ? "はい" : "いいえ") + "／接続から" + elapsedSec() + "秒");
+      (aiSpeaking() ? "はい" : "いいえ") + "／AI音声の受信累計=" + recvBytes + "バイト／接続から" + elapsedSec() + "秒");
   }
 
   if (response.toolCall) {
@@ -526,7 +542,12 @@ async function start() {
   try {
     ctx = new (window.AudioContext || window.webkitAudioContext)();
     await ctx.resume();
-    await setupPlaybackRoute();
+    if (elRoute.value === "audio") {
+      await setupPlaybackRoute();
+    } else {
+      playbackOut = null;
+      diag("再生経路：直接再生");
+    }
   } catch (e) {
     addSys("エラー：音声の初期化に失敗しました。詳細：" + e, true);
     elStart.disabled = false;
