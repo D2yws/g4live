@@ -24,7 +24,7 @@
 </style>
 </head>
 <body>
-<h1>Gemini 4 Live 忘備録アシスタント <span style="font-size:13px;color:#8cf">v1.18</span></h1>
+<h1>Gemini 4 Live 忘備録アシスタント <span style="font-size:13px;color:#8cf">v1.19</span></h1>
 
 <div style="font-size:13px;margin:0 0 8px;"><a href="scan.html" style="color:#8cf">📷 バーコードスキャナーはこちら（別ページ）</a></div>
 
@@ -50,6 +50,10 @@
 <div class="row">
   <button id="btnClear" class="sub">保存したキー・URL・合言葉を消す</button>
 </div>
+<div class="row">
+  <button id="btnSummary" class="sub">📊 実戦集計をコピー</button>
+  <button id="btnSummaryClear" class="sub">集計を消す</button>
+</div>
 
 <div id="status">未接続</div>
 <div id="stats"></div>
@@ -73,8 +77,43 @@ const GAS_TIMEOUT_MS = 20000;
 const GATE_LEVEL = 0.04;
 const GATE_TAIL_SEC = 0.3;
 
+// ---- 共通言語（この会社の言い方）----
+// say に書いた言い方を聞いたら、means（正式名）として扱う。足したいときはここに1行足すだけ。
+const GLOSSARY = [
+  { say: ["1番倉庫", "一番倉庫", "1号倉庫"], means: "本社倉庫" }
+];
+// 全角・半角をそろえてから、言い換えを全部置き換える（ツールに渡す直前に使う）
+function normTerms(str) {
+  let out = String(str == null ? "" : str).normalize("NFKC");
+  for (const g of GLOSSARY) for (const a of g.say) {
+    const an = a.normalize("NFKC");
+    if (an && out.indexOf(an) >= 0) out = out.split(an).join(g.means);
+  }
+  return out;
+}
+function normArgs(args) {
+  const a = Object.assign({}, args || {});
+  if (typeof a.location === "string") a.location = normTerms(a.location);
+  if (typeof a.keywords === "string") a.keywords = normTerms(a.keywords);
+  return a;
+}
+function glossaryText() {
+  return GLOSSARY.map(g => "・「" + g.say.join("」「") + "」と言われたら「" + g.means + "」のこと。ツールには「" + g.means + "」を渡す").join("\n");
+}
+
 const SYSTEM_PROMPT = [
-  "あなたは倉庫作業の忘備録アシスタントです。日本語で、短く、はっきり答えてください。",
+  "【あなたの人物像】",
+  "あなたは倉庫で働く作業者の相棒です。相手は両手がふさがっていて、画面を見られません。ベテランの同僚のように、無駄口をたたかず、結論から言います。",
+  "",
+  "【話し方のルール（必ず守る）】",
+  "・返事は1文。長くても2文。結論を最初に言う",
+  "・挨拶、前置き、復唱、お礼、言い訳は言わない。文末は「〜だよ」「〜です」で短く切る",
+  "・「確認します」「調べます」で返事を終わらせない。ツールを呼び、結果を答えるところまでを1回の返事で完結させる",
+  "・「わかりません」「知りません」だけで終わらない。見つからないときは「記録がありません」と言い、近い候補があれば続けて言う",
+  "・聞き返すのは、本当に判断できないときだけ。1回につき1つだけ聞く",
+  "",
+  "【共通言語（この会社の言い方）】",
+  glossaryText(),
   "",
   "■ 物を置いた・移した場所を言われたとき（例：「ちいかわハンカチを2階に避難した」）",
   "1. find_product で商品を探す（keywords は聞こえた商品名をスペース区切りで渡す。例：「ちいかわ ハンカチ」）",
@@ -86,12 +125,15 @@ const SYSTEM_PROMPT = [
   "■ ある商品の場所を聞かれたとき（例：「ちいかわハンカチ在庫がない。どこに置いた？」）",
   "1. find_product で商品を探す",
   "2. find_memo で履歴を調べる（codes に find_product の商品コード、keywords に呼び名）",
-  "3. 一番新しい記録の場所を「2階にあるよ」のように答える。記録がなければ「記録がありません」と答える。推測で場所を答えない",
+  "3. 一番新しい記録の場所を「2階にあるよ」のように答える。記録がなければ「記録がありません」と答える。場所を作り話で答えない",
   "",
   "■ ある場所にあるものを聞かれたとき（例：「今、2階にあるのはなんだっけ？」）",
   "1. list_by_location を呼ぶ（location に「2階」のように場所だけを渡す）。商品を探す必要はない",
   "2. 返ってきた items の呼び名を全部、短く読み上げる。10件を超えるときは、件数を先に言い、新しい順に読み上げる",
   "3. 該当が0件のときは「その場所の記録はありません」と答える。「全部は分かりません」とは答えない。履歴は全件を調べた結果である",
+  "",
+  "■ 探しても0件だったとき",
+  "・find_product が0件のときは、キーワードを減らして（例：「ちいかわ ハンカチ」→「ちいかわ」）1回だけ探し直す。それでも0件なら「その商品は見つかりません」と答える",
   "",
   "■ 注意",
   "・色違いなど同じシリーズの候補が複数あるときは、まとめて扱ってよい（codes に全部入れる）",
@@ -446,11 +488,117 @@ async function callGas(action, args) {
 
 function hasSupabase() { return !!(elSbUrl.value.trim() && elSbKey.value.trim()); }
 
+// =====================================================================
+// 実戦集計（ツール呼び出しと会話を自動で記録。ボタンでクリップボードにコピー）
+// =====================================================================
+const USAGE_STORAGE = "gemini4live_usage";
+let turnYou = "", turnGem = "";
+function loadUsage() {
+  try {
+    const u = JSON.parse(localStorage.getItem(USAGE_STORAGE) || "null");
+    if (u && Array.isArray(u.tools) && Array.isArray(u.turns)) return u;
+  } catch (e) {}
+  return { tools: [], turns: [] };
+}
+function saveUsage(u) {
+  try {
+    if (u.tools.length > 400) u.tools = u.tools.slice(-400);
+    if (u.turns.length > 200) u.turns = u.turns.slice(-200);
+    localStorage.setItem(USAGE_STORAGE, JSON.stringify(u));
+  } catch (e) { addSys("集計の保存に失敗しました：" + e, true); }
+}
+function countOf(r) {
+  if (!r || typeof r !== "object") return null;
+  if (Array.isArray(r)) return r.length;
+  const keys = ["items", "candidates", "memos", "records", "results", "rows", "history", "data"];
+  for (const k of keys) if (Array.isArray(r[k])) return r[k].length;
+  for (const k of Object.keys(r)) if (Array.isArray(r[k])) return r[k].length;
+  if (typeof r.count === "number") return r.count;
+  return null;
+}
+function logToolUse(name, rawArgs, args, result, ms) {
+  const u = loadUsage();
+  const ok = !(result && result.ok === false);
+  u.tools.push({
+    t: new Date().toISOString().slice(5, 16).replace("T", " "),
+    name: name, raw: rawArgs, args: JSON.stringify(args || {}),
+    ok: ok, err: ok ? "" : String(result && result.error || "").slice(0, 80),
+    count: ok ? countOf(result) : null, ms: ms,
+    sample: JSON.stringify(result).slice(0, 120)
+  });
+  saveUsage(u);
+}
+function flushTurn() {
+  const y = turnYou.trim(), g = turnGem.trim();
+  turnYou = ""; turnGem = "";
+  if (!y && !g) return;
+  const u = loadUsage();
+  u.turns.push({ t: new Date().toISOString().slice(5, 16).replace("T", " "), you: y.slice(0, 120), gemini: g.slice(0, 160) });
+  saveUsage(u);
+}
+function buildSummary() {
+  const u = loadUsage(), T = u.tools, R = u.turns, L = [];
+  L.push("【実戦集計 v1.19】ツール呼び出し " + T.length + "回／会話 " + R.length + "ターン");
+  const by = {};
+  for (const e of T) {
+    const b = by[e.name] || (by[e.name] = { n: 0, zero: 0, fail: 0, unk: 0, ms: 0 });
+    b.n++; b.ms += e.ms || 0;
+    if (!e.ok) b.fail++; else if (e.count === 0) b.zero++; else if (e.count === null && e.name !== "save_memo") b.unk++;
+  }
+  for (const k of Object.keys(by)) {
+    const b = by[k];
+    L.push("・" + k + "：" + b.n + "回／0件 " + b.zero + "／失敗 " + b.fail + "／件数不明 " + b.unk + "／平均 " + Math.round(b.ms / b.n) + "ms");
+  }
+  const miss = T.filter(e => !e.ok || e.count === 0);
+  L.push(""); L.push("【0件・失敗した呼び出し（辞書に足す候補）】" + (miss.length ? "" : " なし"));
+  for (const e of miss.slice(-30)) L.push("・" + e.t + " " + e.name + " " + e.args + (e.ok ? " → 0件" : " → 失敗：" + e.err));
+  const conv = T.filter(e => e.raw !== e.args);
+  L.push(""); L.push("【共通言語の言い換えが働いた回数】" + conv.length);
+  for (const e of conv.slice(-10)) L.push("・" + e.raw + " → " + e.args);
+  const NG = /わかりません|分かりません|知りません|見つかりません|記録がありません/;
+  const ng = R.filter(r => NG.test(r.gemini));
+  L.push(""); L.push("【「知らない系」の返事】" + ng.length + "／" + R.length + "ターン");
+  for (const r of ng.slice(-10)) L.push("・Q：" + r.you + " ／A：" + r.gemini);
+  const unk = T.filter(e => e.ok && e.count === null && e.name !== "save_memo").slice(-3);
+  if (unk.length) { L.push(""); L.push("【件数を判定できなかった結果の例】"); for (const e of unk) L.push("・" + e.name + " → " + e.sample); }
+  L.push(""); L.push("【直近の会話】");
+  for (const r of R.slice(-15)) L.push("・Q：" + r.you + " ／A：" + r.gemini);
+  return L.join("\n");
+}
+async function copyText(text) {
+  try { await navigator.clipboard.writeText(text); return true; } catch (e) {}
+  try {
+    const ta = document.createElement("textarea");
+    ta.value = text; ta.style.position = "fixed"; ta.style.opacity = "0";
+    document.body.appendChild(ta); ta.select();
+    const ok = document.execCommand("copy");
+    document.body.removeChild(ta);
+    return ok;
+  } catch (e) { return false; }
+}
+document.getElementById("btnSummary").addEventListener("click", async () => {
+  flushTurn();
+  const text = buildSummary();
+  const ok = await copyText(text);
+  if (ok) addSys("実戦集計をコピーしました（" + text.length + "文字）。そのまま貼り付けてください");
+  else { addSys("コピーに失敗したので、集計を下に表示します。手でコピーしてください", true); addSys(text); }
+});
+document.getElementById("btnSummaryClear").addEventListener("click", () => {
+  if (!confirm("実戦集計をすべて消します。よろしいですか？")) return;
+  try { localStorage.removeItem(USAGE_STORAGE); } catch (e) {}
+  addSys("実戦集計を消しました");
+});
+
 async function handleToolCall(toolCall) {
   const calls = toolCall.functionCalls || [];
   const responses = [];
   for (const fc of calls) {
-    addSys("[ツール呼び出し] " + fc.name + " " + JSON.stringify(fc.args || {}), false, true);
+    const t0 = Date.now();
+    const rawArgs = JSON.stringify(fc.args || {});
+    addSys("[ツール呼び出し] " + fc.name + " " + rawArgs, false, true);
+    fc.args = normArgs(fc.args);
+    const normStr = JSON.stringify(fc.args || {});
+    if (rawArgs !== normStr) addSys("[共通言語] 言い換え：" + rawArgs + " → " + normStr, false, true);
     let result;
     const sb = supabaseCall(fc.name, fc.args);
     if (sb && hasSupabase()) {
@@ -465,6 +613,7 @@ async function handleToolCall(toolCall) {
     }
     if (result && result.ok === false) addSys("[ツール結果] 失敗：" + result.error, true);
     else addSys("[ツール結果] " + JSON.stringify(result).slice(0, 300), false, true);
+    logToolUse(fc.name, rawArgs, fc.args, result, Date.now() - t0);
     responses.push({ id: fc.id, name: fc.name, response: { result: result } });
   }
   if (ws && ws.readyState === WebSocket.OPEN) {
@@ -510,9 +659,10 @@ async function handleMessage(event) {
       }
     }
   }
-  if (sc.inputTranscription && sc.inputTranscription.text) addTranscript("you", sc.inputTranscription.text);
-  if (sc.outputTranscription && sc.outputTranscription.text) addTranscript("gemini", sc.outputTranscription.text);
+  if (sc.inputTranscription && sc.inputTranscription.text) { addTranscript("you", sc.inputTranscription.text); turnYou += sc.inputTranscription.text; }
+  if (sc.outputTranscription && sc.outputTranscription.text) { addTranscript("gemini", sc.outputTranscription.text); turnGem += sc.outputTranscription.text; }
   if (sc.turnComplete) {
+    flushTurn();
     if (greetingActive && !greetingTimer) {
       const remainMs = ctx ? Math.max(0, nextPlayTime - ctx.currentTime) * 1000 : 0;
       greetingTimer = setTimeout(() => endGreeting("挨拶の再生が終わったので"), remainMs + GREETING_TAIL_MS);
