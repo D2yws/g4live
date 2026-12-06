@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Gemini 4 Live スマホテスト</title>
+<title>Gemini 4 Live スマホテスト v1.5</title>
 <style>
   body { font-family: sans-serif; margin: 0; padding: 16px; background: #111; color: #eee; }
   h1 { font-size: 18px; margin: 0 0 12px; }
@@ -24,7 +24,7 @@
 </style>
 </head>
 <body>
-<h1>Gemini 4 Live スマホテスト</h1>
+<h1>Gemini 4 Live スマホテスト <span style="font-size:13px;color:#8cf">v1.5</span></h1>
 
 <label for="key">Gemini APIキー（このスマホの中にだけ保存されます）</label>
 <input type="password" id="key" autocomplete="off" placeholder="AIza...">
@@ -131,7 +131,39 @@ let setupDone = false;
 let nextPlayTime = 0;
 
 // ---- 診断（動作は変えない。ログを出すだけ） ----
+const APP_VERSION = "v1.5";
+// ---- 再生経路：AIの声を <audio> 要素経由で鳴らす（ブラウザがエコー除去の基準にしやすい経路）----
+let playbackDest = null;  // AudioContext の出力を MediaStream に変換するノード
+let speakerEl = null;     // 実際に鳴らす <audio> 要素
+let playbackOut = null;   // 再生ノードの接続先（null のときは従来どおり直接再生）
+function removeSpeakerEl() {
+  try { if (speakerEl) { speakerEl.pause(); speakerEl.srcObject = null; speakerEl.remove(); } } catch (e) {}
+  speakerEl = null;
+  if (playbackDest) { try { playbackDest.disconnect(); } catch (e) {} }
+  playbackDest = null;
+}
+async function setupPlaybackRoute() {
+  playbackOut = null;
+  try {
+    playbackDest = ctx.createMediaStreamDestination();
+    speakerEl = document.createElement("audio");
+    speakerEl.setAttribute("playsinline", "");
+    speakerEl.autoplay = true;
+    speakerEl.srcObject = playbackDest.stream;
+    speakerEl.style.display = "none";
+    document.body.appendChild(speakerEl);
+    await speakerEl.play();
+    playbackOut = playbackDest;
+    diag("再生経路：<audio>要素経由");
+  } catch (e) {
+    removeSpeakerEl();
+    playbackOut = null;
+    diag("再生経路：<audio>要素を使えなかったため、従来の直接再生に切り替えました。詳細：" + e);
+  }
+}
 const DIAG = true;
+let diagConnectedAt = 0;  // 接続した時刻（経過時間の表示用）
+function elapsedSec() { return diagConnectedAt ? ((performance.now() - diagConnectedAt) / 1000).toFixed(1) : "?"; }
 let diagRecent = [];      // 直近のマイク音量（1チャンクあたり約0.064秒、16個で約1秒）
 let diagEchoMax = 0;      // AIが話している間のマイク最大音量
 let diagInterrupts = 0;   // 割り込みの回数
@@ -278,7 +310,7 @@ function playPcm(b64) {
   buf.copyToChannel(f32, 0);
   const src = ctx.createBufferSource();
   src.buffer = buf;
-  src.connect(ctx.destination);
+  src.connect(playbackOut || ctx.destination);
   const now = ctx.currentTime;
   if (nextPlayTime < now) nextPlayTime = now + 0.02;
   src.start(nextPlayTime);
@@ -422,6 +454,11 @@ async function handleMessage(event) {
     return;
   }
 
+  if (response.voiceActivity) {
+    diag("サーバーが音声を検出：" + (response.voiceActivity.type || "?") + "／AI再生中=" +
+      (aiSpeaking() ? "はい" : "いいえ") + "／接続から" + elapsedSec() + "秒");
+  }
+
   if (response.toolCall) {
     await handleToolCall(response.toolCall);
     return;
@@ -434,7 +471,7 @@ async function handleMessage(event) {
     diagInterrupts++;
     const remain = ctx ? Math.max(0, nextPlayTime - ctx.currentTime) : 0;
     diag("割り込み#" + diagInterrupts + "：AI再生中=" + (aiSpeaking() ? "はい" : "いいえ") +
-      "／AI音声の残り=" + remain.toFixed(1) + "秒／直近約1秒のマイク最大音量=" + pct(Math.max(0, ...diagRecent)));
+      "／AI音声の残り=" + remain.toFixed(1) + "秒／直近約1秒のマイク最大音量=" + pct(Math.max(0, ...diagRecent)) + "／接続から" + elapsedSec() + "秒");
     stopPlayback();
     addSys("[割り込み] 再生を止めました");
   }
@@ -455,7 +492,7 @@ async function handleMessage(event) {
   }
   if (sc.turnComplete) {
     addSys("（応答完了：音声受信 累計" + recvBytes + "バイト）");
-    diag("集計：AI再生中のマイク最大音量=" + pct(diagEchoMax) + "／割り込み累計=" + diagInterrupts + "回");
+    diag("集計：AI再生中のマイク最大音量=" + pct(diagEchoMax) + "／割り込み累計=" + diagInterrupts + "回／接続から" + elapsedSec() + "秒");
     diagEchoMax = 0;
   }
   updateStats();
@@ -489,6 +526,7 @@ async function start() {
   try {
     ctx = new (window.AudioContext || window.webkitAudioContext)();
     await ctx.resume();
+    await setupPlaybackRoute();
   } catch (e) {
     addSys("エラー：音声の初期化に失敗しました。詳細：" + e, true);
     elStart.disabled = false;
@@ -545,6 +583,8 @@ async function start() {
   ws = new WebSocket(url);
 
   ws.onopen = () => {
+    diagConnectedAt = performance.now();
+    diag("バージョン " + APP_VERSION);
     addSys("接続しました。初期設定を送信します");
     const setup = {
       model: "models/" + MODEL_NAME,
@@ -583,6 +623,8 @@ function cleanup() {
   stopPlayback();
   if (micNode) { try { micNode.disconnect(); } catch (e) {} micNode = null; }
   if (micStream) { micStream.getTracks().forEach(t => t.stop()); micStream = null; }
+  removeSpeakerEl();
+  playbackOut = null;
   if (ctx) { try { ctx.close(); } catch (e) {} ctx = null; }
   if (ws) { try { ws.close(); } catch (e) {} ws = null; }
   elStart.disabled = false;
