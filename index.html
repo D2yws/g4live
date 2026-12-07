@@ -26,7 +26,7 @@
 </style>
 </head>
 <body>
-<h1>Gemini 4 Live 忘備録アシスタント <span style="font-size:13px;color:#8cf">v1.25</span></h1>
+<h1>Gemini 4 Live 忘備録アシスタント <span style="font-size:13px;color:#8cf">v1.27</span></h1>
 
 <div style="font-size:13px;margin:0 0 8px;"><a href="scan.html" style="color:#8cf">📷 バーコードスキャナーはこちら（別ページ）</a></div>
 
@@ -34,7 +34,7 @@
 <input type="password" id="key" autocomplete="off" placeholder="AIza...">
 
 <details id="sbSettings">
-  <summary>⚙ Supabase接続設定（商品検索・履歴用）</summary>
+  <summary>⚙ 接続設定（Supabase）</summary>
   <label for="sburl">Supabaseのプロジェクト URL（商品検索・履歴用）</label>
   <input type="text" id="sburl" autocomplete="off" placeholder="https://xxxx.supabase.co">
 
@@ -42,18 +42,12 @@
   <input type="password" id="sbkey" autocomplete="off" placeholder="sb_publishable_...">
 </details>
 
-<label for="gas">スプシ連携のURL（GASのウェブアプリURL。Supabaseを入力した場合は不要）</label>
-<input type="text" id="gas" autocomplete="off" placeholder="https://script.google.com/macros/s/.../exec">
-
-<label for="tok">スプシ連携の合言葉（GASの初期設定で表示されたもの）</label>
-<input type="password" id="tok" autocomplete="off" placeholder="合言葉">
-
 <div class="row">
   <button id="btnStart">接続して話す</button>
   <button id="btnStop" class="sub" disabled>切断</button>
 </div>
 <div class="row">
-  <button id="btnClear" class="sub">保存したキー・URL・合言葉を消す</button>
+  <button id="btnClear" class="sub">保存したキー・URLを消す</button>
 </div>
 <div class="row">
   <button id="btnSummary" class="sub">📊 実戦集計をコピー</button>
@@ -69,11 +63,9 @@ const MODEL_NAME = "gemini-4-live";
 const SEND_RATE = 16000;
 const RECV_RATE = 24000;
 const KEY_STORAGE = "gemini4live_api_key";
-const GAS_STORAGE = "gemini4live_gas_url";
-const TOK_STORAGE = "gemini4live_gas_token";
 const SBURL_STORAGE = "gemini4live_sb_url";
 const SBKEY_STORAGE = "gemini4live_sb_key";
-const GAS_TIMEOUT_MS = 20000;
+const RPC_TIMEOUT_MS = 20000;
 
 // ---- 本番設定（固定）----
 // AI再生中（再生終了後0.3秒まで）は、マイク音量が4%未満の音を無音にして送る。
@@ -253,8 +245,6 @@ let greetingMaxTimer = null;
 const elKey    = document.getElementById("key");
 const elSbUrl  = document.getElementById("sburl");
 const elSbKey  = document.getElementById("sbkey");
-const elGas    = document.getElementById("gas");
-const elTok    = document.getElementById("tok");
 const elStart  = document.getElementById("btnStart");
 const elStop   = document.getElementById("btnStop");
 const elClear  = document.getElementById("btnClear");
@@ -266,8 +256,6 @@ try {
   const saved = localStorage.getItem(KEY_STORAGE);        if (saved)        elKey.value   = saved;
   const savedSbUrl = localStorage.getItem(SBURL_STORAGE); if (savedSbUrl)   elSbUrl.value = savedSbUrl;
   const savedSbKey = localStorage.getItem(SBKEY_STORAGE); if (savedSbKey)   elSbKey.value = savedSbKey;
-  const savedGas   = localStorage.getItem(GAS_STORAGE);   if (savedGas)     elGas.value   = savedGas;
-  const savedTok   = localStorage.getItem(TOK_STORAGE);   if (savedTok)     elTok.value   = savedTok;
 } catch (e) {
   addSys("注意：このブラウザでは設定を保存できませんでした。毎回貼り付けてください。");
 }
@@ -454,7 +442,7 @@ async function callSupabaseRpc(fn, body, label) {
   const base = elSbUrl.value.trim().replace(/\/+$/, "");
   const key  = elSbKey.value.trim();
   const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), GAS_TIMEOUT_MS);
+  const timer = setTimeout(() => ctrl.abort(), RPC_TIMEOUT_MS);
   const started = Date.now();
   try {
     addSys(label + "（Supabase）：" + fn + " を呼び出し中...", false, true);
@@ -474,7 +462,7 @@ async function callSupabaseRpc(fn, body, label) {
     if (!res.ok) { return { ok: false, error: label + "が失敗しました（ステータス" + res.status + "）：" + ((data && (data.message || data.hint || data.error)) || text.slice(0, 120)) }; }
     return data;
   } catch (e) {
-    if (e && e.name === "AbortError") return { ok: false, error: label + "が" + (GAS_TIMEOUT_MS / 1000) + "秒以内に終わりませんでした" };
+    if (e && e.name === "AbortError") return { ok: false, error: label + "が" + (RPC_TIMEOUT_MS / 1000) + "秒以内に終わりませんでした" };
     return { ok: false, error: label + "に接続できませんでした。詳細：" + e };
   } finally { clearTimeout(timer); }
 }
@@ -642,32 +630,6 @@ function supabaseCall(name, a) {
   return null;
 }
 
-async function callGas(action, args) {
-  const gasUrl = elGas.value.trim();
-  const token  = elTok.value.trim();
-  if (!gasUrl || !token) return { ok: false, error: "スプシ連携のURLまたは合言葉が未入力です" };
-  const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), GAS_TIMEOUT_MS);
-  const started = Date.now();
-  try {
-    addSys("スプシ連携：" + action + " を呼び出し中...", false, true);
-    const res = await fetch(gasUrl, {
-      method: "POST",
-      body: JSON.stringify(Object.assign({ token: token, action: action }, args || {})),
-      signal: ctrl.signal
-    });
-    const sec = ((Date.now() - started) / 1000).toFixed(1);
-    addSys("スプシ連携：レスポンス受信 ステータス=" + res.status + "／" + sec + "秒", false, true);
-    const text = await res.text();
-    let data;
-    try { data = JSON.parse(text); } catch (e) { return { ok: false, error: "スプシ連携の返事を読み取れませんでした。GASのデプロイ設定（アクセスできるユーザー：全員）を確認してください" }; }
-    return data;
-  } catch (e) {
-    if (e && e.name === "AbortError") return { ok: false, error: "スプシ連携が" + (GAS_TIMEOUT_MS / 1000) + "秒以内に終わりませんでした" };
-    return { ok: false, error: "スプシ連携に接続できませんでした。詳細：" + e };
-  } finally { clearTimeout(timer); }
-}
-
 function hasSupabase() { return !!(elSbUrl.value.trim() && elSbKey.value.trim()); }
 
 // =====================================================================
@@ -725,7 +687,7 @@ function flushTurn() {
 }
 function buildSummary() {
   const u = loadUsage(), T = u.tools, R = u.turns, L = [];
-  L.push("【実戦集計 v1.25】ツール呼び出し " + T.length + "回／会話 " + R.length + "ターン");
+  L.push("【実戦集計 v1.27】ツール呼び出し " + T.length + "回／会話 " + R.length + "ターン");
   const kb = Math.round((u.bytes || 0) / 1024), cl = u.calls || 0;
   L.push("【Supabaseの通信量】呼び出し " + cl + "回／受け取った量 約" + kb + "KB／1回平均 約" + (cl ? Math.round(kb / cl * 10) / 10 : 0) + "KB／検索1回（ツール呼び出し）あたり 約" + (T.length ? Math.round(kb / T.length * 10) / 10 : 0) + "KB");
   const by = {};
@@ -806,11 +768,8 @@ async function handleToolCall(toolCall) {
     const sb = supabaseCall(fc.name, fc.args);
     if (sb && hasSupabase()) {
       result = (fc.name === "find_product") ? await fuzzyFindProduct(fc.args.keywords) : await callSupabaseRpc(sb.fn, sb.body, sb.label);
-    } else if (fc.name === "find_product" || fc.name === "save_memo" || fc.name === "find_memo") {
-      addSys("Supabase未入力のため、スプシ連携（GAS）で行います", false, true);
-      result = await callGas(fc.name, fc.args || {});
-    } else if (fc.name === "list_by_location") {
-      result = { ok: false, error: "場所ごとの一覧は、Supabaseの URL と公開キーが必要です。入力してください" };
+    } else if (sb) {
+      result = { ok: false, error: "Supabaseの URL と公開キーが必要です。入力してください" };
     } else {
       result = { ok: false, error: "未対応のツールです：" + fc.name };
     }
@@ -899,9 +858,8 @@ function buildSetup(withTools) {
 // =====================================================================
 function connectSession() {
   const apiKey   = elKey.value.trim();
-  const useSheet = !!(elGas.value.trim() && elTok.value.trim());
   const useSb    = hasSupabase();
-  addSys("スプシ連携（メモ）：" + (useSheet ? "あり" : "なし") + "／商品検索：" + (useSb ? "Supabase" : (useSheet ? "スプシ(GAS)" : "なし")));
+  addSys("商品検索：" + (useSb ? "Supabase" : "なし"));
 
   sentChunks = 0; recvBytes = 0; diagRecent = []; diagInterrupts = 0;
   greetingActive = false; setupDone = false;
@@ -916,8 +874,6 @@ function connectSession() {
     localStorage.setItem(KEY_STORAGE,   apiKey);
     localStorage.setItem(SBURL_STORAGE, elSbUrl.value.trim());
     localStorage.setItem(SBKEY_STORAGE, elSbKey.value.trim());
-    localStorage.setItem(GAS_STORAGE,   elGas.value.trim());
-    localStorage.setItem(TOK_STORAGE,   elTok.value.trim());
   } catch (e) {}
 
   const url = "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent?key=" + encodeURIComponent(apiKey);
@@ -927,7 +883,7 @@ function connectSession() {
   myWs.onopen = () => {
     diagConnectedAt = performance.now();
     addSys("接続しました。初期設定を送信します");
-    myWs.send(JSON.stringify({ setup: buildSetup(useSheet || useSb) }));
+    myWs.send(JSON.stringify({ setup: buildSetup(useSb) }));
     elStop.disabled = false;
   };
   myWs.onmessage = (ev) => { if (ws === myWs) handleMessage(ev); };
@@ -991,10 +947,10 @@ elStop.addEventListener("click", () => {
 elClear.addEventListener("click", () => {
   try {
     localStorage.removeItem(KEY_STORAGE); localStorage.removeItem(SBURL_STORAGE);
-    localStorage.removeItem(SBKEY_STORAGE); localStorage.removeItem(GAS_STORAGE); localStorage.removeItem(TOK_STORAGE);
+    localStorage.removeItem(SBKEY_STORAGE);
   } catch (e) {}
-  elKey.value = ""; elSbUrl.value = ""; elSbKey.value = ""; elGas.value = ""; elTok.value = "";
-  addSys("保存したキー・URL・合言葉を消しました");
+  elKey.value = ""; elSbUrl.value = ""; elSbKey.value = "";
+  addSys("保存したキー・URLを消しました");
 });
 </script>
 </body>
