@@ -24,7 +24,7 @@
 </style>
 </head>
 <body>
-<h1>Gemini 4 Live 忘備録アシスタント <span style="font-size:13px;color:#8cf">v1.23</span></h1>
+<h1>Gemini 4 Live 忘備録アシスタント <span style="font-size:13px;color:#8cf">v1.25</span></h1>
 
 <div style="font-size:13px;margin:0 0 8px;"><a href="scan.html" style="color:#8cf">📷 バーコードスキャナーはこちら（別ページ）</a></div>
 
@@ -125,10 +125,11 @@ const SYSTEM_PROMPT = [
   "・候補が見つからなくても止まらない。聞こえた呼び名のまま save_memo で記録する（codes は空でよい）。「商品は特定できないので、呼び名で記録しました」と1文で伝える",
   "",
   "【在庫の答え方（必ず守る）】",
-  "・「在庫」「あと何個」「残り」「ある？」と聞かれたら、必ず「販売可能数」で答える。find_product の結果にある「販売可能数」の数字をそのまま言う（例：「販売可能数は12個だよ」）",
+  "・「在庫」「あと何個」「残り」「ある？」と聞かれたら、必ず「販売可能数」で答える。find_product の結果にある「販売可能数」の数字をそのまま言う（これは1番倉庫＝本社倉庫の分。例：「販売可能数は12個だよ」）",
+  "・ほかの倉庫の数は言わない。結果の「数字の時点」は、聞かれたときだけ答える",
   "・ほかの数（総在庫・実在庫・引当前の数など）が結果に入っていても言わない。足し算・引き算で数字を作らない",
   "・色違いがあるときは、聞かれた色の販売可能数だけ言う。色の指定がなければ、色ごとに短く言う（最大3色）",
-  "・結果に「販売可能数」がないときは「販売可能数のデータがないよ」と答える。推測で数字を言わない",
+  "・「販売可能数」が無い、または null のときは「販売可能数のデータがないよ」と答える（0個とは言わない）。0 は「0個」、マイナスは「マイナス○個」と、そのまま言う。推測で数字を言わない",
   "・在庫の質問でも、その場で find_product を呼ぶ（前の結果の数字を使い回さない。数は変わる）",
   "",
   "【言い方の例】",
@@ -492,13 +493,28 @@ function nearScore(q, t) {
 function candText(c) {
   if (c == null) return "";
   if (typeof c !== "object") return String(c);
-  return Object.entries(c).filter(([k, v]) => (typeof v === "string" || typeof v === "number") && !/コード|code|jan|^id$|_id$/i.test(k) && !/^[\d\-\s]+$/.test(String(v))).map(e => e[1]).join(" ");
+  return Object.entries(c).filter(([k, v]) => (typeof v === "string" || typeof v === "number") && !/コード|code|jan|^id$|_id$|倉庫|時点|価格|原価|分類|販売可能|在庫/i.test(k) && !/^[\d\-\s]+$/.test(String(v))).map(e => e[1]).join(" ");
 }
 // 販売可能数の項目を探す（項目名に「販売可能」「sellable」「available」を含むもの）。他の在庫の項目は使わない
 function stockOf(c) {
   if (c == null || typeof c !== "object") return undefined;
-  const k = Object.keys(c).find(x => /販売可能|sellable|available/i.test(x));
+  // DBの g4_find_product は、項目名「在庫数」で code_al.sellable_qty（＝販売可能数）を返している（定義を確認済み）
+  const k = Object.keys(c).find(x => /販売可能|sellable|available/i.test(x)) || (("在庫数" in c) ? "在庫数" : undefined);
   return k === undefined ? undefined : c[k];
+}
+// コード・JANで探した結果：項目名を「販売可能数」にそろえ、原価はAIに見せない
+function normProductResult(r) {
+  if (!r || !Array.isArray(r.candidates)) return r;
+  const out = Object.assign({}, r);
+  out.candidates = r.candidates.map(c => {
+    if (!c || typeof c !== "object") return c;
+    const n = Object.assign({}, c);
+    const st = stockOf(n);
+    delete n["在庫数"]; delete n["原価"];
+    n["販売可能数"] = (st === undefined ? null : st);
+    return n;
+  });
+  return out;
 }
 function codeOf(c) {
   if (c == null) return "";
@@ -532,12 +548,12 @@ function queryVariants(nameTokens, colors) {
 }
 async function fuzzyFindProduct(kw) {
   const keywords = String(kw || "").trim();
-  if (/^[\d\s\-]+$/.test(keywords)) return await callSupabaseRpc("g4_find_product", { keywords: keywords }, "商品検索");
+  if (/^[\d\s\-]+$/.test(keywords)) return normProductResult(await callSupabaseRpc("g4_find_product", { keywords: keywords }, "商品検索"));
   const sp = splitColors(keywords);
   const asked = sp.colors;
   const nameTokens = sp.rest.split(" ").filter(t => t && STOPWORDS.indexOf(t) < 0);
   const variants = queryVariants(nameTokens, asked);
-  if (!variants.length) return await callSupabaseRpc("g4_find_product", { keywords: keywords }, "商品検索");
+  if (!variants.length) return normProductResult(await callSupabaseRpc("g4_find_product", { keywords: keywords }, "商品検索"));
   addSys("[あいまい検索] 名前の語：" + (nameTokens.join(" ") || "なし") + "／色：" + (asked.join(" ") || "なし") + "／検索語：" + variants.join(" ／ "), false, true);
   const rs = await Promise.all(variants.map(v => callSupabaseRpc("g4_find_product", { keywords: v }, "商品検索「" + v + "」")));
   const okRs = rs.filter(r => r && r.ok !== false);
@@ -677,7 +693,7 @@ function flushTurn() {
 }
 function buildSummary() {
   const u = loadUsage(), T = u.tools, R = u.turns, L = [];
-  L.push("【実戦集計 v1.23】ツール呼び出し " + T.length + "回／会話 " + R.length + "ターン");
+  L.push("【実戦集計 v1.25】ツール呼び出し " + T.length + "回／会話 " + R.length + "ターン");
   const kb = Math.round((u.bytes || 0) / 1024), cl = u.calls || 0;
   L.push("【Supabaseの通信量】呼び出し " + cl + "回／受け取った量 約" + kb + "KB／1回平均 約" + (cl ? Math.round(kb / cl * 10) / 10 : 0) + "KB／検索1回（ツール呼び出し）あたり 約" + (T.length ? Math.round(kb / T.length * 10) / 10 : 0) + "KB");
   const by = {};
@@ -708,7 +724,7 @@ function buildSummary() {
   const sh = T.filter(e => e.shape).slice(-1)[0];
   if (sh) {
     L.push("（マスタの候補の項目名：" + sh.shape + "）");
-    L.push("（販売可能数の項目：" + (/販売可能|sellable|available/i.test(sh.shape) ? "あり" : "なし＝DB側の g4_find_product が返していない") + "）");
+    L.push("（販売可能数の項目：" + ((/販売可能|sellable|available/i.test(sh.shape) || /(^|,)在庫数(,|$)/.test(sh.shape)) ? "あり" : "なし＝DB側の g4_find_product が返していない") + "）");
   }
   const noTool = R.filter(r => r.you && !r.tools);
   L.push(""); L.push("【ツールを呼ばずに答えたターン】" + noTool.length + "／" + R.length);
