@@ -24,7 +24,7 @@
 </style>
 </head>
 <body>
-<h1>Gemini 4 Live 忘備録アシスタント <span style="font-size:13px;color:#8cf">v1.22</span></h1>
+<h1>Gemini 4 Live 忘備録アシスタント <span style="font-size:13px;color:#8cf">v1.23</span></h1>
 
 <div style="font-size:13px;margin:0 0 8px;"><a href="scan.html" style="color:#8cf">📷 バーコードスキャナーはこちら（別ページ）</a></div>
 
@@ -124,6 +124,13 @@ const SYSTEM_PROMPT = [
   "・save_memo の codes は、ユーザーが色を言ったらその色の商品コードだけ、言わなければその系統の全部の商品コード",
   "・候補が見つからなくても止まらない。聞こえた呼び名のまま save_memo で記録する（codes は空でよい）。「商品は特定できないので、呼び名で記録しました」と1文で伝える",
   "",
+  "【在庫の答え方（必ず守る）】",
+  "・「在庫」「あと何個」「残り」「ある？」と聞かれたら、必ず「販売可能数」で答える。find_product の結果にある「販売可能数」の数字をそのまま言う（例：「販売可能数は12個だよ」）",
+  "・ほかの数（総在庫・実在庫・引当前の数など）が結果に入っていても言わない。足し算・引き算で数字を作らない",
+  "・色違いがあるときは、聞かれた色の販売可能数だけ言う。色の指定がなければ、色ごとに短く言う（最大3色）",
+  "・結果に「販売可能数」がないときは「販売可能数のデータがないよ」と答える。推測で数字を言わない",
+  "・在庫の質問でも、その場で find_product を呼ぶ（前の結果の数字を使い回さない。数は変わる）",
+  "",
   "【言い方の例】",
   "× 「かしこまりました。該当するタオルを再度検索しますね」→ ○ （何も言わず検索して）「○○タオルですか？」",
   "× 「もう少し特徴を教えていただけますか？」→ ○ 「タオルは、○○、△△、□□のどれ？」",
@@ -159,7 +166,7 @@ const SYSTEM_PROMPT = [
 const TOOL_DECLARATIONS = [
   {
     name: "find_product",
-    description: "商品マスタから、商品名・商品コード・JANのどれからでも商品を探す。コードかJANが完全一致すればその商品だけが返る。結果の families に、系統名・色の一覧・色ごとの商品コードが入る（コードやJANで探したときは candidates に商品コード・商品名が入る）。商品の種類・特徴・色を、聞いた分まとめて渡してよい（例：タオル ライトブルー ラベンダー）。表記ゆれ・聞き間違いを考慮し、色違いをまとめた「系統」を近い順（近さ付き）に返す。",
+    description: "商品マスタから、商品名・商品コード・JANのどれからでも商品を探す。コードかJANが完全一致すればその商品だけが返る。結果の families に、系統名・色の一覧・色ごとの商品コードが入る（コードやJANで探したときは candidates に商品コード・商品名が入る）。商品の種類・特徴・色を、聞いた分まとめて渡してよい（例：タオル ライトブルー ラベンダー）。表記ゆれ・聞き間違いを考慮し、色違いをまとめた「系統」を近い順（近さ付き）に返す。在庫は各 variants の「販売可能数」を使う。",
     parameters: {
       type: "OBJECT",
       properties: { keywords: { type: "STRING", description: "商品名のキーワード、商品コード、またはJAN。スペース区切り。例：ちいかわ ハンカチ ／ 085685 ／ 4573256436023" } },
@@ -487,6 +494,12 @@ function candText(c) {
   if (typeof c !== "object") return String(c);
   return Object.entries(c).filter(([k, v]) => (typeof v === "string" || typeof v === "number") && !/コード|code|jan|^id$|_id$/i.test(k) && !/^[\d\-\s]+$/.test(String(v))).map(e => e[1]).join(" ");
 }
+// 販売可能数の項目を探す（項目名に「販売可能」「sellable」「available」を含むもの）。他の在庫の項目は使わない
+function stockOf(c) {
+  if (c == null || typeof c !== "object") return undefined;
+  const k = Object.keys(c).find(x => /販売可能|sellable|available/i.test(x));
+  return k === undefined ? undefined : c[k];
+}
 function codeOf(c) {
   if (c == null) return "";
   if (typeof c !== "object") return String(c);
@@ -541,7 +554,9 @@ async function fuzzyFindProduct(kw) {
     let f = fam.get(key);
     if (!f) { f = { name: p.rest || raw, colors: new Set(), variants: [], nameScore: 0 }; fam.set(key, f); }
     p.colors.forEach(x => f.colors.add(x));
-    f.variants.push({ "色": p.colors.join("") || "-", "商品コード": codeOf(c) });
+    const vr = { "色": p.colors.join("") || "-", "商品コード": codeOf(c) };
+    const stv = stockOf(c); if (stv !== undefined && stv !== null) vr["販売可能数"] = stv;
+    f.variants.push(vr);
     if (qName) {
       const t = foldKana(p.rest || raw), sc = nearScore(qName, t);
       const th = nameTokens.map(foldKana).filter(x => x && t.indexOf(x) >= 0).length / nameTokens.length;
@@ -662,7 +677,7 @@ function flushTurn() {
 }
 function buildSummary() {
   const u = loadUsage(), T = u.tools, R = u.turns, L = [];
-  L.push("【実戦集計 v1.22】ツール呼び出し " + T.length + "回／会話 " + R.length + "ターン");
+  L.push("【実戦集計 v1.23】ツール呼び出し " + T.length + "回／会話 " + R.length + "ターン");
   const kb = Math.round((u.bytes || 0) / 1024), cl = u.calls || 0;
   L.push("【Supabaseの通信量】呼び出し " + cl + "回／受け取った量 約" + kb + "KB／1回平均 約" + (cl ? Math.round(kb / cl * 10) / 10 : 0) + "KB／検索1回（ツール呼び出し）あたり 約" + (T.length ? Math.round(kb / T.length * 10) / 10 : 0) + "KB");
   const by = {};
@@ -691,7 +706,10 @@ function buildSummary() {
   L.push(""); L.push("【商品検索：聞いた言葉 → 返した上位候補（近さ）】" + (fp.length ? "" : " なし"));
   for (const e of fp) L.push("・" + e.raw + " → " + (e.top || "候補なし"));
   const sh = T.filter(e => e.shape).slice(-1)[0];
-  if (sh) L.push("（マスタの候補の項目名：" + sh.shape + "）");
+  if (sh) {
+    L.push("（マスタの候補の項目名：" + sh.shape + "）");
+    L.push("（販売可能数の項目：" + (/販売可能|sellable|available/i.test(sh.shape) ? "あり" : "なし＝DB側の g4_find_product が返していない") + "）");
+  }
   const noTool = R.filter(r => r.you && !r.tools);
   L.push(""); L.push("【ツールを呼ばずに答えたターン】" + noTool.length + "／" + R.length);
   const claim = R.filter(r => !r.tools && /ございません|ありません|見つかりません|登録|ないです|ないよ/.test(r.gemini));

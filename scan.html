@@ -30,7 +30,7 @@
 </style>
 </head>
 <body>
-<h1>📷 バーコードスキャナー <span style="font-size:13px;color:#8cf">v1.0</span></h1>
+<h1>📷 バーコードスキャナー <span style="font-size:13px;color:#8cf">v1.1</span></h1>
 <div style="font-size:13px;margin:0 0 8px;"><a href="index.html">→ 音声の忘備録アシスタントはこちら（別ページ）</a></div>
 
 <div class="row">
@@ -259,8 +259,14 @@ async function handleScanJan(jan) {
     const jan2   = c["JAN2"] || "—";
     const wanpal = c["ワンパルコード"] || "—";
     const code   = c["商品コード"] || "—";
+    const stKey  = Object.keys(c).find(x => /販売可能|sellable|available/i.test(x));
+    const stock  = (stKey !== undefined && c[stKey] !== null && c[stKey] !== undefined) ? String(c[stKey]) : null;
+    const stockHtml = stock !== null
+      ? `<div class="prod-row" style="font-size:1.15em;"><span class="prod-label">販売可能数　</span><b>${esc(stock)}</b></div>`
+      : `<div class="prod-row"><span class="prod-label">販売可能数　</span><span style="color:#fa8">データなし（DBが項目を返していません）</span></div>`;
     return `<div style="margin-bottom:10px;border-bottom:1px solid #333;padding-bottom:8px;">
       <div class="prod-name">${esc(name)}</div>
+      ${stockHtml}
       <div class="prod-row"><span class="prod-label">商品コード　</span>${esc(code)}</div>
       <div class="prod-row"><span class="prod-label">ワンパルコード　</span>${esc(wanpal)}</div>
       <div class="prod-row"><span class="prod-label">JAN1　</span>${esc(jan1)}</div>
@@ -268,6 +274,7 @@ async function handleScanJan(jan) {
     </div>`;
   }).join("");
   elResult.innerHTML = '<div id="scanImgBox" class="img-box"><span style="color:#888">画像を探しています...</span></div>' + rows;
+  addLog("[項目名] " + Object.keys(res.candidates[0] || {}).join(","), false, true);
   addLog("[スキャン結果] " + res.candidates.map(c => [c["商品名1"], c["商品名2"]].filter(Boolean).join(" ")).join(" / "), false, true);
 
   // ---- 画像の表示 ----
