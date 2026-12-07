@@ -3,34 +3,52 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#ff4f8b">
 <title>バーコードスキャナー（JAN照会）</title>
 <style>
-  body { font-family: sans-serif; margin: 0; padding: 16px; background: #111; color: #eee; }
-  h1 { font-size: 18px; margin: 0 0 8px; }
-  a { color: #8cf; }
-  label { display: block; font-size: 13px; margin: 14px 0 4px; color: #aaa; }
-  input[type=password], input[type=text] { width: 100%; box-sizing: border-box; padding: 10px; font-size: 16px; border-radius: 6px; border: 1px solid #444; background: #222; color: #eee; }
-  .row { display: flex; gap: 8px; margin: 12px 0; }
-  button { flex: 1; padding: 14px; font-size: 16px; border: 0; border-radius: 8px; background: #2d6cdf; color: #fff; }
-  button.sub { background: #444; }
-  button:disabled { opacity: 0.4; }
-  #scanError { display: none; margin: 8px 0; padding: 10px; border: 1px solid #a33; border-radius: 6px; background: #2a1515; color: #f88; font-size: 14px; line-height: 1.6; word-break: break-all; }
-  #scanVideo { display: none; width: 100%; max-height: 36vh; object-fit: cover; border-radius: 6px; background: #000; margin: 8px 0; }
-  #scanResult { margin-top: 8px; padding: 10px; background: #1a1a2e; border-radius: 6px; font-size: 13px; line-height: 1.8; display: none; }
-  #scanResult .prod-name { font-size: 16px; font-weight: bold; color: #fc9; }
-  #scanResult .prod-row { color: #ccc; }
-  #scanResult .prod-label { color: #888; font-size: 12px; }
-  #scanResult .img-box { text-align: center; margin-bottom: 10px; font-size: 12px; }
-  #scanResult .prod-img { max-width: 100%; max-height: 32vh; background: #fff; border-radius: 6px; }
-  #scanResult .img-cap { color: #888; font-size: 11px; margin-top: 2px; word-break: break-all; }
-  #log { border-top: 1px solid #333; margin-top: 16px; padding-top: 8px; font-size: 13px; line-height: 1.6; }
-  .sys { color: #999; }
-  .tool { color: #c9f; }
-  .err { color: #f88; }
+  :root { --ink:#2b2d42; --pink:#ff4f8b; --pink-d:#c2185b; --blue:#2ec4ff; --blue-d:#0a8fcc; --yellow:#ffe14d; --mint:#2ed8a3; --purple:#8e5cff; --cream:#fff6d6; }
+  body { font-family: "Hiragino Maru Gothic ProN","Meiryo","Hiragino Sans",sans-serif; margin: 0; padding: 14px; background: var(--cream); background-image: radial-gradient(#ffd9e6 2px, transparent 2px); background-size: 22px 22px; color: var(--ink); }
+  h1 { font-size: 19px; margin: 0 0 10px; padding: 10px 14px; background: var(--pink); color: #fff; border: 3px solid var(--ink); border-radius: 16px; box-shadow: 4px 4px 0 var(--ink); }
+  h1 .ver { font-size: 12px; background: #fff; color: var(--pink-d); border-radius: 999px; padding: 2px 9px; margin-left: 6px; vertical-align: middle; font-weight: bold; }
+  a { color: var(--purple); font-weight: bold; }
+  label { display: block; font-size: 13px; margin: 14px 0 4px; color: #5b3fa0; font-weight: bold; }
+  input[type=password], input[type=text] { width: 100%; box-sizing: border-box; padding: 10px; font-size: 16px; border-radius: 12px; border: 3px solid #ffb703; background: #fff; color: var(--ink); }
+  .row { display: flex; gap: 10px; margin: 12px 0; }
+  button { flex: 1; padding: 14px; font-size: 17px; font-weight: bold; border: 3px solid var(--ink); border-radius: 14px; background: var(--pink); color: #fff; box-shadow: 0 5px 0 var(--ink); }
+  button:active { transform: translateY(3px); box-shadow: 0 2px 0 var(--ink); }
+  button.sub { background: var(--blue); color: var(--ink); }
+  button:disabled { opacity: 0.45; box-shadow: 0 5px 0 #9a9ab0; }
+  #scanError { display: none; margin: 8px 0; padding: 10px; border: 3px solid #d62839; border-radius: 12px; background: #ffe5e8; color: #b00020; font-size: 14px; line-height: 1.6; word-break: break-all; font-weight: bold; }
+  #scanVideo { display: none; width: 100%; max-height: 36vh; object-fit: cover; border: 4px solid var(--ink); border-radius: 16px; background: #000; margin: 8px 0; box-shadow: 4px 4px 0 var(--ink); }
+  #scanResult { margin-top: 10px; display: none; }
+  #scanResult .card { background: #fff; border: 3px solid var(--ink); border-radius: 18px; box-shadow: 5px 5px 0 var(--ink); padding: 12px; margin-bottom: 14px; }
+  #scanResult .prod-name { font-size: 19px; font-weight: bold; color: var(--ink); line-height: 1.4; margin-bottom: 8px; }
+  #scanResult .tile { border: 3px solid var(--ink); border-radius: 14px; padding: 8px 12px; margin-bottom: 10px; text-align: center; }
+  #scanResult .tile-label { font-size: 13px; font-weight: bold; color: var(--ink); opacity: .8; }
+  #scanResult .tile-code { background: var(--yellow); }
+  #scanResult .code-num { font-size: 46px; font-weight: 900; letter-spacing: .06em; line-height: 1.15; font-variant-numeric: tabular-nums; word-break: break-all; }
+  #scanResult .qty-ok { background: var(--mint); }
+  #scanResult .qty-zero { background: #ffb703; }
+  #scanResult .qty-neg { background: #ff5c6c; color: #fff; }
+  #scanResult .qty-neg .tile-label { color: #fff; }
+  #scanResult .qty-none { background: #e6e3f5; }
+  #scanResult .qty-num { font-size: 84px; font-weight: 900; line-height: 1.05; font-variant-numeric: tabular-nums; }
+  #scanResult .qty-unit { font-size: 26px; margin-left: 4px; }
+  #scanResult .qty-msg { font-size: 15px; font-weight: bold; color: #b35c00; padding: 14px 0; }
+  #scanResult .qty-time { font-size: 12px; opacity: .8; }
+  #scanResult .prod-row { color: var(--ink); font-size: 14px; line-height: 1.7; }
+  #scanResult .prod-label { color: #5b3fa0; font-size: 12px; font-weight: bold; }
+  #scanResult .img-box { text-align: center; margin-bottom: 12px; font-size: 12px; }
+  #scanResult .prod-img { max-width: 100%; max-height: 32vh; background: #fff; border: 3px solid var(--ink); border-radius: 14px; }
+  #scanResult .img-cap { color: #6b6b8a; font-size: 11px; margin-top: 2px; word-break: break-all; }
+  #log { border-top: 3px dotted var(--pink); margin-top: 16px; padding-top: 8px; font-size: 13px; line-height: 1.6; }
+  .sys { color: #6b6b8a; }
+  .tool { color: var(--purple); }
+  .err { color: #d62839; font-weight: bold; }
 </style>
 </head>
 <body>
-<h1>📷 バーコードスキャナー <span style="font-size:13px;color:#8cf">v1.3</span></h1>
+<h1>📷 バーコードスキャナー <span class="ver">v1.4</span></h1>
 <div style="font-size:13px;margin:0 0 8px;"><a href="index.html">→ 音声の忘備録アシスタントはこちら（別ページ）</a></div>
 
 <div class="row">
@@ -200,7 +218,7 @@ function showScanImage(box, img) {
     }
     box.innerHTML = "";
     const msg = document.createElement("span");
-    msg.style.color = "#f88";
+    msg.style.color = "#d62839";
     msg.textContent = "画像を表示できませんでした（" + (img.file_name || "") + "）。Driveの共有設定が「リンクを知っている全員」になっているか確認してください。 ";
     const a = document.createElement("a");
     a.href = openUrl; a.target = "_blank"; a.rel = "noopener";
@@ -233,10 +251,10 @@ async function handleScanJan(jan) {
   beep();
   addLog("[スキャン] JAN: " + jan + " — Supabase照会中...", false, true);
   elResult.style.display = "block";
-  elResult.innerHTML = "<span style='color:#888'>照会中... " + esc(jan) + "</span>";
+  elResult.innerHTML = "<span style='color:#6b6b8a'>照会中... " + esc(jan) + "</span>";
 
   if (!hasSupabase()) {
-    elResult.innerHTML = "<span style='color:#f88'>Supabase未設定のため照会できません</span>";
+    elResult.innerHTML = "<span style='color:#d62839'>Supabase未設定のため照会できません</span>";
     return;
   }
 
@@ -245,11 +263,11 @@ async function handleScanJan(jan) {
   const res = await callSupabaseRpc("g4_find_product", { keywords: jan }, "商品検索");
   if (mySeq !== _scanSeq) return;
   if (!res || res.ok === false) {
-    elResult.innerHTML = "<span style='color:#f88'>照会失敗：" + esc(res?.error || "不明なエラー") + "</span>";
+    elResult.innerHTML = "<span style='color:#d62839'>照会失敗：" + esc(res?.error || "不明なエラー") + "</span>";
     return;
   }
   if (!res.found || !res.candidates || !res.candidates.length) {
-    elResult.innerHTML = "<span style='color:#fa8'>商品が見つかりません（JAN: " + esc(jan) + "）</span>";
+    elResult.innerHTML = "<span style='color:#e07a00'>商品が見つかりません（JAN: " + esc(jan) + "）</span>";
     return;
   }
 
@@ -258,23 +276,28 @@ async function handleScanJan(jan) {
     const jan1   = c["JAN1"] || "—";
     const jan2   = c["JAN2"] || "—";
     const wanpal = c["ワンパルコード"] || "—";
+    // アラジンコード＝アラジンの商品マスタ（code_al）の商品コード
     const code   = c["商品コード"] || "—";
-    // DBの g4_find_product は、項目名「在庫数」で販売可能数（code_al.sellable_qty）を返している
+    // 販売可能数：DBは項目名「販売可能数」（旧：在庫数）で、1番倉庫の数を返す
     const stKey  = Object.keys(c).find(x => /販売可能|sellable|available/i.test(x)) || (("在庫数" in c) ? "在庫数" : undefined);
     const stock  = (stKey !== undefined && c[stKey] !== null && c[stKey] !== undefined) ? String(c[stKey]) : null;
-    const stockHtml = stock !== null
-      ? `<div class="prod-row" style="font-size:1.15em;"><span class="prod-label">販売可能数（1番倉庫）　</span><b>${esc(stock)}</b>` + (c["数字の時点"] ? `<span style="color:#888;font-size:.75em;">　${esc(c["数字の時点"])} 時点</span>` : "") + `</div>`
-      : `<div class="prod-row"><span class="prod-label">販売可能数（1番倉庫）　</span><span style="color:#fa8">${stKey === undefined ? "データなし（DBが項目を返していません）" : "データなし（在庫の取り込み対象外の商品）"}</span></div>`;
-    return `<div style="margin-bottom:10px;border-bottom:1px solid #333;padding-bottom:8px;">
+    let qtyHtml;
+    if (stock !== null) {
+      const n = Number(stock);
+      const cls = n < 0 ? "qty-neg" : (n === 0 ? "qty-zero" : "qty-ok");
+      qtyHtml = `<div class="tile ${cls}"><div class="tile-label">販売可能数（1番倉庫）</div><div class="qty-num">${esc(stock)}<span class="qty-unit">個</span></div>` + (c["数字の時点"] ? `<div class="qty-time">${esc(c["数字の時点"])} 時点</div>` : "") + `</div>`;
+    } else {
+      qtyHtml = `<div class="tile qty-none"><div class="tile-label">販売可能数（1番倉庫）</div><div class="qty-msg">${stKey === undefined ? "データなし（DBが項目を返していません）" : "データなし（在庫の取り込み対象外の商品）"}</div></div>`;
+    }
+    return `<div class="card">
       <div class="prod-name">${esc(name)}</div>
-      ${stockHtml}
-      <div class="prod-row"><span class="prod-label">商品コード　</span>${esc(code)}</div>
+      <div class="tile tile-code"><div class="tile-label">アラジンコード</div><div class="code-num">${esc(code)}</div></div>
+      ${qtyHtml}
       <div class="prod-row"><span class="prod-label">ワンパルコード　</span>${esc(wanpal)}</div>
-      <div class="prod-row"><span class="prod-label">JAN1　</span>${esc(jan1)}</div>
-      <div class="prod-row"><span class="prod-label">JAN2　</span>${esc(jan2)}</div>
+      <div class="prod-row"><span class="prod-label">JAN1　</span>${esc(jan1)}　<span class="prod-label">JAN2　</span>${esc(jan2)}</div>
     </div>`;
   }).join("");
-  elResult.innerHTML = '<div id="scanImgBox" class="img-box"><span style="color:#888">画像を探しています...</span></div>' + rows;
+  elResult.innerHTML = '<div id="scanImgBox" class="img-box"><span style="color:#6b6b8a">画像を探しています...</span></div>' + rows;
   addLog("[項目名] " + Object.keys(res.candidates[0] || {}).join(","), false, true);
   addLog("[スキャン結果] " + res.candidates.map(c => [c["商品名1"], c["商品名2"]].filter(Boolean).join(" ")).join(" / "), false, true);
 
@@ -299,10 +322,10 @@ async function handleScanJan(jan) {
   const box = document.getElementById("scanImgBox");
   if (!box) return;
   if (img && img.error) {
-    box.innerHTML = "<span style='color:#f88'>画像の照会に失敗しました：" + esc(img.error) + "</span>";
+    box.innerHTML = "<span style='color:#d62839'>画像の照会に失敗しました：" + esc(img.error) + "</span>";
     addLog("エラー：画像の照会に失敗しました。詳細：" + img.error, true);
   } else if (!img) {
-    box.innerHTML = "<span style='color:#888'>この商品の画像は登録されていません</span>";
+    box.innerHTML = "<span style='color:#6b6b8a'>この商品の画像は登録されていません</span>";
     addLog("[画像] 登録なし（JAN: " + jan + "）", false, true);
   } else {
     addLog("[画像] 見つかりました：" + img.file_name + "（" + img.ext + "）。Driveから読み込みます", false, true);
