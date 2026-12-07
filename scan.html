@@ -30,7 +30,7 @@
 </style>
 </head>
 <body>
-<h1>📷 バーコードスキャナー <span style="font-size:13px;color:#8cf">v1.1</span></h1>
+<h1>📷 バーコードスキャナー <span style="font-size:13px;color:#8cf">v1.3</span></h1>
 <div style="font-size:13px;margin:0 0 8px;"><a href="index.html">→ 音声の忘備録アシスタントはこちら（別ページ）</a></div>
 
 <div class="row">
@@ -259,11 +259,12 @@ async function handleScanJan(jan) {
     const jan2   = c["JAN2"] || "—";
     const wanpal = c["ワンパルコード"] || "—";
     const code   = c["商品コード"] || "—";
-    const stKey  = Object.keys(c).find(x => /販売可能|sellable|available/i.test(x));
+    // DBの g4_find_product は、項目名「在庫数」で販売可能数（code_al.sellable_qty）を返している
+    const stKey  = Object.keys(c).find(x => /販売可能|sellable|available/i.test(x)) || (("在庫数" in c) ? "在庫数" : undefined);
     const stock  = (stKey !== undefined && c[stKey] !== null && c[stKey] !== undefined) ? String(c[stKey]) : null;
     const stockHtml = stock !== null
-      ? `<div class="prod-row" style="font-size:1.15em;"><span class="prod-label">販売可能数　</span><b>${esc(stock)}</b></div>`
-      : `<div class="prod-row"><span class="prod-label">販売可能数　</span><span style="color:#fa8">データなし（DBが項目を返していません）</span></div>`;
+      ? `<div class="prod-row" style="font-size:1.15em;"><span class="prod-label">販売可能数（1番倉庫）　</span><b>${esc(stock)}</b>` + (c["数字の時点"] ? `<span style="color:#888;font-size:.75em;">　${esc(c["数字の時点"])} 時点</span>` : "") + `</div>`
+      : `<div class="prod-row"><span class="prod-label">販売可能数（1番倉庫）　</span><span style="color:#fa8">${stKey === undefined ? "データなし（DBが項目を返していません）" : "データなし（在庫の取り込み対象外の商品）"}</span></div>`;
     return `<div style="margin-bottom:10px;border-bottom:1px solid #333;padding-bottom:8px;">
       <div class="prod-name">${esc(name)}</div>
       ${stockHtml}
