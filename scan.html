@@ -42,6 +42,8 @@
   #scanResult .prod-img { max-width: 100%; max-height: 32vh; background: #fff; border: 3px solid var(--ink); border-radius: 14px; }
   #scanResult .img-cap { color: #6b6b8a; font-size: 11px; margin-top: 2px; word-break: break-all; }
   #log { border-top: 3px dotted var(--pink); margin-top: 16px; padding-top: 8px; font-size: 13px; line-height: 1.6; }
+  details#settings { margin-top: 14px; font-size: 13px; }
+  details#settings summary { cursor: pointer; color: #6b6b8a; font-weight: bold; padding: 6px 0; }
   .sys { color: #6b6b8a; }
   .tool { color: var(--purple); }
   .err { color: #d62839; font-weight: bold; }
@@ -59,11 +61,14 @@
 <video id="scanVideo" autoplay muted playsinline></video>
 <div id="scanResult"></div>
 
-<label for="sburl">Supabaseのプロジェクト URL（音声のページと共通。入力済みならそのまま使えます）</label>
-<input type="text" id="sburl" autocomplete="off" placeholder="https://xxxx.supabase.co">
+<details id="settings">
+  <summary>⚙ 接続設定（Supabase）</summary>
+  <label for="sburl">Supabaseのプロジェクト URL（音声のページと共通。入力済みならそのまま使えます）</label>
+  <input type="text" id="sburl" autocomplete="off" placeholder="https://xxxx.supabase.co">
 
-<label for="sbkey">Supabaseの公開キー（publishable key。音声のページと共通）</label>
-<input type="password" id="sbkey" autocomplete="off" placeholder="sb_publishable_...">
+  <label for="sbkey">Supabaseの公開キー（publishable key。音声のページと共通）</label>
+  <input type="password" id="sbkey" autocomplete="off" placeholder="sb_publishable_...">
+</details>
 
 <div id="log"></div>
 
@@ -95,6 +100,7 @@ try {
   const u = localStorage.getItem(SBURL_STORAGE); if (u) elSbUrl.value = u;
   const k = localStorage.getItem(SBKEY_STORAGE); if (k) elSbKey.value = k;
 } catch (e) {}
+if (!(elSbUrl.value.trim() && elSbKey.value.trim())) document.getElementById("settings").open = true;
 
 function saveSettings() {
   try {
@@ -372,7 +378,8 @@ function resetScanUi() {
 async function startScan() {
   clearError();
   if (!hasSupabase()) {
-    showError("エラー：Supabaseの URL と公開キーが未入力です。下の欄に入力してから、もう一度「スキャン開始」を押してください");
+    document.getElementById("settings").open = true;
+    showError("エラー：Supabaseの URL と公開キーが未入力です。下の「接続設定」に入力してから、もう一度「スキャン開始」を押してください");
     return;
   }
   saveSettings();
