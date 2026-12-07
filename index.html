@@ -16,6 +16,8 @@
   #status { padding: 8px 0; font-size: 14px; color: #8f8; }
   #stats { font-size: 12px; color: #999; padding-bottom: 8px; }
   #log { border-top: 1px solid #333; padding-top: 8px; font-size: 15px; line-height: 1.6; }
+  details#sbSettings { margin: 10px 0 0; font-size: 13px; }
+  details#sbSettings summary { cursor: pointer; color: #999; padding: 6px 0; }
   .you { color: #9cf; }
   .gemini { color: #fc9; }
   .sys { color: #999; font-size: 12px; }
@@ -31,11 +33,14 @@
 <label for="key">Gemini APIキー（このスマホの中にだけ保存されます）</label>
 <input type="password" id="key" autocomplete="off" placeholder="AIza...">
 
-<label for="sburl">Supabaseのプロジェクト URL（商品検索・履歴用）</label>
-<input type="text" id="sburl" autocomplete="off" placeholder="https://xxxx.supabase.co">
+<details id="sbSettings">
+  <summary>⚙ Supabase接続設定（商品検索・履歴用）</summary>
+  <label for="sburl">Supabaseのプロジェクト URL（商品検索・履歴用）</label>
+  <input type="text" id="sburl" autocomplete="off" placeholder="https://xxxx.supabase.co">
 
-<label for="sbkey">Supabaseの公開キー（publishable key。商品検索・履歴用）</label>
-<input type="password" id="sbkey" autocomplete="off" placeholder="sb_publishable_...">
+  <label for="sbkey">Supabaseの公開キー（publishable key。商品検索・履歴用）</label>
+  <input type="password" id="sbkey" autocomplete="off" placeholder="sb_publishable_...">
+</details>
 
 <label for="gas">スプシ連携のURL（GASのウェブアプリURL。Supabaseを入力した場合は不要）</label>
 <input type="text" id="gas" autocomplete="off" placeholder="https://script.google.com/macros/s/.../exec">
@@ -139,8 +144,9 @@ const SYSTEM_PROMPT = [
   "",
   "■ 物を置いた・移した場所を言われたとき（例：「ちいかわハンカチを2階に避難した」）",
   "1. find_product で商品を探す（keywords は聞こえた商品名をスペース区切りで渡す。例：「ちいかわ ハンカチ」）",
-  "2. save_memo で保存する（label は呼び名、codes は find_product が返した「商品コード」をそのまま全部、location は場所、utterance はユーザーの発言そのまま）",
-  "3. 「ちいかわハンカチを2階で記録しました」のように1文で返す",
+  "2. 系統が決まったら、系統名を find_product が返したとおりに言い、色が複数ある系統でユーザーがまだ色を言っていなければ、同じ1文で色も聞く（例：「TH蜂たちですね。ブルーですか？」）。色の候補は find_product が返した色の一覧から選び、決められなければ2〜3色を挙げて「どれ？」と聞く。ユーザーが「うん」ならその色、「全部」なら全色、別の色や別の名前を言ったらそれで進める。色をすでに言っているときは、色は聞かない",
+  "3. save_memo で保存する（label は呼び名、codes は find_product が返した「商品コード」をそのまま全部、location は場所、utterance はユーザーの発言そのまま）",
+  "4. 「ちいかわハンカチを2階で記録しました」のように1文で返す",
   "",
   "■ 商品コードやJAN（数字）を言われたときも、find_product の keywords にそのまま渡す（桁の区切りは詰めてよい）",
   "",
@@ -597,7 +603,33 @@ async function fuzzyFindProduct(kw) {
     ? "音声の聞き間違い・表記ゆれを考慮し、色違いをまとめた系統を近い順に並べた結果。聞き返さず、先頭を「○○ですか？」と1回だけ確認して進める。近さが0.3未満なら、上位3つ以内の系統名を言って「どれ？」と聞く"
     : "近い商品は見つからなかった。商品名や特徴を聞き返さず、keywords を変えて（言い換える・短くする）2回まで探し直す。それでも見つからなければ、聞こえた呼び名のまま save_memo で記録してよい（codes は空でよい）";
   addSys("[あいまい検索] 検索" + variants.length + "本→候補" + merged.size + "件→系統" + families.length + "件", false, true);
+  _lastFamilies = families;
   return res;
+}
+
+// save_memo の呼び名を、聞こえた言葉ではなく、直前の find_product が返した系統名に揃える
+// （商品コードが空のとき・合う系統がないときは、何も変えない）
+let _lastFamilies = [];
+function canonicalizeMemoLabel(a) {
+  a = a || {};
+  const codes = Array.isArray(a.codes) ? a.codes.map(String) : [];
+  if (!codes.length || !_lastFamilies.length) return a;
+  let best = null, bestHit = [];
+  for (const f of _lastFamilies) {
+    const hit = (f.variants || []).filter(v => codes.includes(String(v["商品コード"])));
+    if (hit.length > bestHit.length) { best = f; bestHit = hit; }
+  }
+  if (!best) {
+    addSys("[呼び名] 商品コードに合う系統が見つからないため、呼び名はそのままにします：" + a.label, false, true);
+    return a;
+  }
+  let label = best["系統名"];
+  if (bestHit.length < best["件数"]) {
+    const cols = bestHit.map(v => v["色"]).filter(c => c && c !== "-");
+    if (cols.length) label += " " + cols.join("・");
+  }
+  addSys("[呼び名] 聞こえた「" + a.label + "」→ 商品マスタの名前「" + label + "」で保存します", false, true);
+  return Object.assign({}, a, { label: label });
 }
 
 // ツール名 → Supabaseの関数名と日本語名、引数の組み立て
@@ -769,6 +801,7 @@ async function handleToolCall(toolCall) {
     fc.args = normArgs(fc.args);
     const normStr = JSON.stringify(fc.args || {});
     if (rawArgs !== normStr) addSys("[共通言語] 言い換え：" + rawArgs + " → " + normStr, false, true);
+    if (fc.name === "save_memo") fc.args = canonicalizeMemoLabel(fc.args);
     let result;
     const sb = supabaseCall(fc.name, fc.args);
     if (sb && hasSupabase()) {
