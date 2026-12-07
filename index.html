@@ -24,7 +24,7 @@
 </style>
 </head>
 <body>
-<h1>Gemini 4 Live 忘備録アシスタント <span style="font-size:13px;color:#8cf">v1.21</span></h1>
+<h1>Gemini 4 Live 忘備録アシスタント <span style="font-size:13px;color:#8cf">v1.22</span></h1>
 
 <div style="font-size:13px;margin:0 0 8px;"><a href="scan.html" style="color:#8cf">📷 バーコードスキャナーはこちら（別ページ）</a></div>
 
@@ -454,6 +454,7 @@ async function callSupabaseRpc(fn, body, label) {
     const sec = ((Date.now() - started) / 1000).toFixed(2);
     addSys(label + "（Supabase）：レスポンス受信 ステータス=" + res.status + "／" + sec + "秒", false, true);
     const text = await res.text();
+    try { pendBytes += new TextEncoder().encode(text).length; pendCalls++; } catch (e) {}
     let data;
     try { data = JSON.parse(text); } catch (e) { return { ok: false, error: label + "の返事を読み取れませんでした。返事の先頭：" + text.slice(0, 120) }; }
     if (!res.ok) { return { ok: false, error: label + "が失敗しました（ステータス" + res.status + "）：" + ((data && (data.message || data.hint || data.error)) || text.slice(0, 120)) }; }
@@ -611,6 +612,7 @@ function hasSupabase() { return !!(elSbUrl.value.trim() && elSbKey.value.trim())
 // =====================================================================
 const USAGE_STORAGE = "gemini4live_usage";
 let turnYou = "", turnGem = "", turnTools = [];
+let pendBytes = 0, pendCalls = 0;   // Supabaseから受け取った量の記録用
 function loadUsage() {
   try {
     const u = JSON.parse(localStorage.getItem(USAGE_STORAGE) || "null");
@@ -636,6 +638,7 @@ function countOf(r) {
 }
 function logToolUse(name, rawArgs, args, result, ms) {
   const u = loadUsage();
+  u.bytes = (u.bytes || 0) + pendBytes; u.calls = (u.calls || 0) + pendCalls; pendBytes = 0; pendCalls = 0;
   const ok = !(result && result.ok === false);
   u.tools.push({
     t: new Date().toISOString().slice(5, 16).replace("T", " "),
@@ -659,7 +662,9 @@ function flushTurn() {
 }
 function buildSummary() {
   const u = loadUsage(), T = u.tools, R = u.turns, L = [];
-  L.push("【実戦集計 v1.21】ツール呼び出し " + T.length + "回／会話 " + R.length + "ターン");
+  L.push("【実戦集計 v1.22】ツール呼び出し " + T.length + "回／会話 " + R.length + "ターン");
+  const kb = Math.round((u.bytes || 0) / 1024), cl = u.calls || 0;
+  L.push("【Supabaseの通信量】呼び出し " + cl + "回／受け取った量 約" + kb + "KB／1回平均 約" + (cl ? Math.round(kb / cl * 10) / 10 : 0) + "KB／検索1回（ツール呼び出し）あたり 約" + (T.length ? Math.round(kb / T.length * 10) / 10 : 0) + "KB");
   const by = {};
   for (const e of T) {
     const b = by[e.name] || (by[e.name] = { n: 0, zero: 0, fail: 0, unk: 0, ms: 0 });
