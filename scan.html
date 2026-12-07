@@ -6,71 +6,89 @@
 <meta name="theme-color" content="#ff4f8b">
 <title>バーコードスキャナー（JAN照会）</title>
 <style>
-  :root { --ink:#2b2d42; --pink:#ff4f8b; --pink-d:#c2185b; --blue:#2ec4ff; --blue-d:#0a8fcc; --yellow:#ffe14d; --mint:#2ed8a3; --purple:#8e5cff; --cream:#fff6d6; }
-  body { font-family: "Hiragino Maru Gothic ProN","Meiryo","Hiragino Sans",sans-serif; margin: 0; padding: 14px; background: var(--cream); background-image: radial-gradient(#ffd9e6 2px, transparent 2px); background-size: 22px 22px; color: var(--ink); }
-  h1 { font-size: 19px; margin: 0 0 10px; padding: 10px 14px; background: var(--pink); color: #fff; border: 3px solid var(--ink); border-radius: 16px; box-shadow: 4px 4px 0 var(--ink); }
-  h1 .ver { font-size: 12px; background: #fff; color: var(--pink-d); border-radius: 999px; padding: 2px 9px; margin-left: 6px; vertical-align: middle; font-weight: bold; }
+  :root { --ink:#2b2d42; --pink:#ff4f8b; --pink-d:#c2185b; --blue:#2ec4ff; --yellow:#ffe14d; --mint:#2ed8a3; --purple:#8e5cff; --cream:#fff6d6; }
+  html, body { height: 100%; margin: 0; overscroll-behavior: none; }
+  /* 画面を固定して、ページ全体がスクロール・揺れしないようにする */
+  body { position: fixed; inset: 0; box-sizing: border-box; padding: 8px; display: flex; flex-direction: column; gap: 8px; overflow: hidden; font-family: "Hiragino Maru Gothic ProN","Meiryo","Hiragino Sans",sans-serif; background: var(--cream); color: var(--ink); }
   a { color: var(--purple); font-weight: bold; }
-  label { display: block; font-size: 13px; margin: 14px 0 4px; color: #5b3fa0; font-weight: bold; }
-  input[type=password], input[type=text] { width: 100%; box-sizing: border-box; padding: 10px; font-size: 16px; border-radius: 12px; border: 3px solid #ffb703; background: #fff; color: var(--ink); }
-  .row { display: flex; gap: 10px; margin: 12px 0; }
-  button { flex: 1; padding: 14px; font-size: 17px; font-weight: bold; border: 3px solid var(--ink); border-radius: 14px; background: var(--pink); color: #fff; box-shadow: 0 5px 0 var(--ink); }
-  button:active { transform: translateY(3px); box-shadow: 0 2px 0 var(--ink); }
+  #top { flex: 0 0 auto; display: flex; align-items: center; justify-content: space-between; }
+  #top .title { font-size: 13px; font-weight: bold; color: var(--pink-d); }
+  #top .ver { font-size: 11px; background: #fff; border-radius: 999px; padding: 1px 8px; margin-left: 6px; }
+  details#settings > summary { list-style: none; cursor: pointer; font-size: 20px; padding: 0 6px; color: #6b6b8a; }
+  details#settings > summary::-webkit-details-marker { display: none; }
+  details#settings .panel { position: fixed; left: 8px; right: 8px; bottom: 8px; z-index: 50; max-height: 62dvh; overflow: auto; background: #fff; border: 3px solid var(--ink); border-radius: 14px; box-shadow: 4px 4px 0 var(--ink); padding: 10px 12px; font-size: 13px; }
+  label { display: block; font-size: 12px; margin: 10px 0 4px; color: #5b3fa0; font-weight: bold; }
+  input[type=password], input[type=text] { width: 100%; box-sizing: border-box; padding: 8px; font-size: 16px; border-radius: 10px; border: 2px solid #ffb703; background: #fff; color: var(--ink); }
+  .row { flex: 0 0 auto; display: flex; gap: 8px; }
+  button { flex: 1; padding: 10px; font-size: 16px; font-weight: bold; border: 2px solid var(--ink); border-radius: 12px; background: var(--pink); color: #fff; box-shadow: 0 3px 0 var(--ink); }
+  button:active { transform: translateY(2px); box-shadow: 0 1px 0 var(--ink); }
   button.sub { background: var(--blue); color: var(--ink); }
-  button:disabled { opacity: 0.45; box-shadow: 0 5px 0 #9a9ab0; }
-  #scanError { display: none; margin: 8px 0; padding: 10px; border: 3px solid #d62839; border-radius: 12px; background: #ffe5e8; color: #b00020; font-size: 14px; line-height: 1.6; word-break: break-all; font-weight: bold; }
-  #scanVideo { display: none; width: 100%; max-height: 36vh; object-fit: cover; border: 4px solid var(--ink); border-radius: 16px; background: #000; margin: 8px 0; box-shadow: 4px 4px 0 var(--ink); }
-  #scanResult { margin-top: 10px; display: none; }
-  #scanResult .card { background: #fff; border: 3px solid var(--ink); border-radius: 18px; box-shadow: 5px 5px 0 var(--ink); padding: 12px; margin-bottom: 14px; }
-  #scanResult .prod-name { font-size: 19px; font-weight: bold; color: var(--ink); line-height: 1.4; margin-bottom: 8px; }
-  #scanResult .tile { border: 3px solid var(--ink); border-radius: 14px; padding: 8px 12px; margin-bottom: 10px; text-align: center; }
-  #scanResult .tile-label { font-size: 13px; font-weight: bold; color: var(--ink); opacity: .8; }
+  button:disabled { opacity: 0.45; box-shadow: 0 3px 0 #9a9ab0; }
+  /* カメラ欄：高さを最初から確保して、開始・停止で画面が動かないようにする */
+  #camBox { flex: 0 0 22dvh; position: relative; display: flex; align-items: center; justify-content: center; background: #111; color: #888; font-size: 12px; border: 3px solid var(--ink); border-radius: 14px; overflow: hidden; }
+  #scanVideo { display: none; position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
+  #scanError { display: none; position: absolute; left: 0; right: 0; top: 0; z-index: 5; max-height: 100%; overflow: auto; box-sizing: border-box; padding: 6px 8px; background: #ffe5e8; color: #b00020; font-size: 12px; line-height: 1.5; word-break: break-all; font-weight: bold; }
+  /* 商品情報欄：残りの高さをすべて使う。ここだけ、候補が複数のときに中でスクロールする */
+  #scanResult { display: block !important; flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
+  #scanResult:empty::before { content: "ここに商品情報が出ます"; color: #9a9ab0; font-size: 13px; }
+  #scanResult .card { background: #fff; border: 2px solid var(--ink); border-radius: 14px; padding: 8px; margin-bottom: 8px; }
+  #scanResult .prod-name { font-size: 15px; font-weight: bold; line-height: 1.3; margin-bottom: 6px; }
+  #scanResult .tiles { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 6px; }
+  #scanResult .tile { border: 2px solid var(--ink); border-radius: 10px; padding: 4px 6px; text-align: center; }
+  #scanResult .tile-label { font-size: 11px; font-weight: bold; opacity: .8; }
   #scanResult .tile-code { background: var(--yellow); }
-  #scanResult .code-num { font-size: 46px; font-weight: 900; letter-spacing: .06em; line-height: 1.15; font-variant-numeric: tabular-nums; word-break: break-all; }
+  #scanResult .code-num { font-size: 28px; font-weight: 900; letter-spacing: .04em; line-height: 1.15; font-variant-numeric: tabular-nums; word-break: break-all; }
   #scanResult .qty-ok { background: var(--mint); }
   #scanResult .qty-zero { background: #ffb703; }
   #scanResult .qty-neg { background: #ff5c6c; color: #fff; }
   #scanResult .qty-neg .tile-label { color: #fff; }
   #scanResult .qty-none { background: #e6e3f5; }
-  #scanResult .qty-num { font-size: 84px; font-weight: 900; line-height: 1.05; font-variant-numeric: tabular-nums; }
-  #scanResult .qty-unit { font-size: 26px; margin-left: 4px; }
-  #scanResult .qty-msg { font-size: 15px; font-weight: bold; color: #b35c00; padding: 14px 0; }
-  #scanResult .qty-time { font-size: 12px; opacity: .8; }
-  #scanResult .prod-row { color: var(--ink); font-size: 14px; line-height: 1.7; }
-  #scanResult .prod-label { color: #5b3fa0; font-size: 12px; font-weight: bold; }
-  #scanResult .img-box { text-align: center; margin-bottom: 12px; font-size: 12px; }
-  #scanResult .prod-img { max-width: 100%; max-height: 32vh; background: #fff; border: 3px solid var(--ink); border-radius: 14px; }
-  #scanResult .img-cap { color: #6b6b8a; font-size: 11px; margin-top: 2px; word-break: break-all; }
-  #log { border-top: 3px dotted var(--pink); margin-top: 16px; padding-top: 8px; font-size: 13px; line-height: 1.6; }
-  details#settings { margin-top: 14px; font-size: 13px; }
-  details#settings summary { cursor: pointer; color: #6b6b8a; font-weight: bold; padding: 6px 0; }
+  #scanResult .qty-num { font-size: 44px; font-weight: 900; line-height: 1.05; font-variant-numeric: tabular-nums; }
+  #scanResult .qty-unit { font-size: 16px; margin-left: 2px; }
+  #scanResult .qty-msg { font-size: 12px; font-weight: bold; color: #b35c00; padding: 8px 0; }
+  #scanResult .qty-time { font-size: 11px; opacity: .8; }
+  #scanResult .prod-row { font-size: 12px; line-height: 1.6; }
+  #scanResult .prod-label { color: #5b3fa0; font-size: 11px; font-weight: bold; }
+  /* 画像欄：高さを最初から確保して、画像が遅れて出ても画面が動かないようにする */
+  #scanResult .img-box { height: 14dvh; display: flex; align-items: center; justify-content: center; margin-bottom: 8px; font-size: 12px; text-align: center; }
+  #scanResult .prod-img { max-width: 100%; max-height: 100%; background: #fff; border: 2px solid var(--ink); border-radius: 10px; }
+  #scanResult .img-cap { display: none; }
+  #log { border-top: 2px dotted var(--pink); margin-top: 10px; padding-top: 6px; font-size: 12px; line-height: 1.5; }
   .sys { color: #6b6b8a; }
   .tool { color: var(--purple); }
   .err { color: #d62839; font-weight: bold; }
 </style>
 </head>
 <body>
-<h1>📷 バーコードスキャナー <span class="ver">v1.4</span></h1>
-<div style="font-size:13px;margin:0 0 8px;"><a href="index.html">→ 音声の忘備録アシスタントはこちら（別ページ）</a></div>
+<div id="top">
+  <div class="title">📷 スキャナー<span class="ver">v1.5</span></div>
+  <details id="settings">
+    <summary>⚙</summary>
+    <div class="panel">
+      <div><a href="index.html">→ 音声の忘備録アシスタント（別ページ）</a></div>
+      <label for="sburl">Supabaseのプロジェクト URL（音声のページと共通。入力済みならそのまま使えます）</label>
+      <input type="text" id="sburl" autocomplete="off" placeholder="https://xxxx.supabase.co">
+
+      <label for="sbkey">Supabaseの公開キー（publishable key。音声のページと共通）</label>
+      <input type="password" id="sbkey" autocomplete="off" placeholder="sb_publishable_...">
+
+      <div id="log"></div>
+    </div>
+  </details>
+</div>
 
 <div class="row">
   <button id="btnScanStart">スキャン開始</button>
   <button id="btnScanStop" class="sub" disabled>スキャン停止</button>
 </div>
-<div id="scanError"></div>
-<video id="scanVideo" autoplay muted playsinline></video>
+
+<div id="camBox">
+  <span>📷 「スキャン開始」でカメラが起動します</span>
+  <video id="scanVideo" autoplay muted playsinline></video>
+  <div id="scanError"></div>
+</div>
+
 <div id="scanResult"></div>
-
-<details id="settings">
-  <summary>⚙ 接続設定（Supabase）</summary>
-  <label for="sburl">Supabaseのプロジェクト URL（音声のページと共通。入力済みならそのまま使えます）</label>
-  <input type="text" id="sburl" autocomplete="off" placeholder="https://xxxx.supabase.co">
-
-  <label for="sbkey">Supabaseの公開キー（publishable key。音声のページと共通）</label>
-  <input type="password" id="sbkey" autocomplete="off" placeholder="sb_publishable_...">
-</details>
-
-<div id="log"></div>
 
 <script>
 // =====================================================================
@@ -297,8 +315,10 @@ async function handleScanJan(jan) {
     }
     return `<div class="card">
       <div class="prod-name">${esc(name)}</div>
-      <div class="tile tile-code"><div class="tile-label">アラジンコード</div><div class="code-num">${esc(code)}</div></div>
-      ${qtyHtml}
+      <div class="tiles">
+        <div class="tile tile-code"><div class="tile-label">アラジンコード</div><div class="code-num">${esc(code)}</div></div>
+        ${qtyHtml}
+      </div>
       <div class="prod-row"><span class="prod-label">ワンパルコード　</span>${esc(wanpal)}</div>
       <div class="prod-row"><span class="prod-label">JAN1　</span>${esc(jan1)}　<span class="prod-label">JAN2　</span>${esc(jan2)}</div>
     </div>`;
@@ -383,6 +403,7 @@ async function startScan() {
     return;
   }
   saveSettings();
+  document.getElementById("settings").open = false;
   btnStart.disabled = true;
   elResult.style.display = "none";
   elResult.innerHTML = "";
