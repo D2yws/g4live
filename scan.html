@@ -61,7 +61,7 @@
 </head>
 <body>
 <div id="top">
-  <div class="title">📷 スキャナー<span class="ver">v1.5</span></div>
+  <div class="title">📷 スキャナー<span class="ver">v1.6</span></div>
   <details id="settings">
     <summary>⚙</summary>
     <div class="panel">
@@ -71,6 +71,9 @@
 
       <label for="sbkey">Supabaseの公開キー（publishable key。音声のページと共通）</label>
       <input type="password" id="sbkey" autocomplete="off" placeholder="sb_publishable_...">
+
+      <label for="pricepass">価格の合言葉（このページだけで使います。空欄なら価格は出ません）</label>
+      <input type="password" id="pricepass" autocomplete="off" placeholder="合言葉">
 
       <div id="log"></div>
     </div>
@@ -96,6 +99,7 @@
 // =====================================================================
 const SBURL_STORAGE = "gemini4live_sb_url";
 const SBKEY_STORAGE = "gemini4live_sb_key";
+const PRICEPASS_STORAGE = "g4_scan_price_pass";   // 価格の合言葉（このページ専用。音声ページは読まない）
 const RPC_TIMEOUT_MS = 20000;
 
 // スキャナー部品（tapirscan）。バージョンを固定し、jsDelivrから「そのままのファイル」を読む
@@ -107,6 +111,7 @@ const TAPIR_BASE = "https://cdn.jsdelivr.net/npm/tapirscan@" + TAPIR_VERSION + "
 // =====================================================================
 const elSbUrl = document.getElementById("sburl");
 const elSbKey = document.getElementById("sbkey");
+const elPass  = document.getElementById("pricepass");
 const elErr   = document.getElementById("scanError");
 const elVideo = document.getElementById("scanVideo");
 const elResult = document.getElementById("scanResult");
@@ -117,6 +122,7 @@ const btnStop  = document.getElementById("btnScanStop");
 try {
   const u = localStorage.getItem(SBURL_STORAGE); if (u) elSbUrl.value = u;
   const k = localStorage.getItem(SBKEY_STORAGE); if (k) elSbKey.value = k;
+  const pw = localStorage.getItem(PRICEPASS_STORAGE); if (pw) elPass.value = pw;
 } catch (e) {}
 if (!(elSbUrl.value.trim() && elSbKey.value.trim())) document.getElementById("settings").open = true;
 
@@ -124,6 +130,7 @@ function saveSettings() {
   try {
     localStorage.setItem(SBURL_STORAGE, elSbUrl.value.trim());
     localStorage.setItem(SBKEY_STORAGE, elSbKey.value.trim());
+    localStorage.setItem(PRICEPASS_STORAGE, elPass.value.trim());
   } catch (e) {}
 }
 
@@ -204,6 +211,24 @@ async function callSupabaseRpc(fn, body, label) {
     if (e && e.name === "AbortError") return { ok: false, error: label + "が" + (RPC_TIMEOUT_MS / 1000) + "秒以内に終わりませんでした" };
     return { ok: false, error: label + "に接続できませんでした。詳細：" + e };
   } finally { clearTimeout(timer); }
+}
+
+// 価格の表示（原価・販売価格）。画面に出すだけで、AIには渡さない。合言葉が空なら何もしない
+async function fillPrices(cands, mySeq) {
+  const pass = elPass.value.trim();
+  if (!pass) return;
+  const codes = [...new Set(cands.map(c => String(c["商品コード"] || "")).filter(Boolean))];
+  if (!codes.length) return;
+  const r = await callSupabaseRpc("g4_find_price", { p_pass: pass, p_codes: codes }, "価格照会");
+  if (mySeq !== _scanSeq) return;
+  const yen = v => (v === null || v === undefined || v === "") ? "—" : "¥" + Number(v).toLocaleString("ja-JP");
+  document.querySelectorAll("#scanResult .price-row").forEach(el => {
+    if (!r || r.ok === false) { el.innerHTML = "<span style='color:#d62839'>価格：" + esc((r && r.error) || "取得できませんでした") + "</span>"; return; }
+    const p = (r.prices || {})[el.dataset.code];
+    el.innerHTML = p
+      ? '<span class="prod-label">原価　</span>' + yen(p["原価"]) + '　<span class="prod-label">販売価格　</span>' + yen(p["販売価格"])
+      : '<span class="prod-label">価格　</span>—';
+  });
 }
 
 // =====================================================================
@@ -321,11 +346,13 @@ async function handleScanJan(jan) {
       </div>
       <div class="prod-row"><span class="prod-label">ワンパルコード　</span>${esc(wanpal)}</div>
       <div class="prod-row"><span class="prod-label">JAN1　</span>${esc(jan1)}　<span class="prod-label">JAN2　</span>${esc(jan2)}</div>
+      <div class="prod-row price-row" data-code="${esc(code)}"></div>
     </div>`;
   }).join("");
   elResult.innerHTML = '<div id="scanImgBox" class="img-box"><span style="color:#6b6b8a">画像を探しています...</span></div>' + rows;
   addLog("[項目名] " + Object.keys(res.candidates[0] || {}).join(","), false, true);
   addLog("[スキャン結果] " + res.candidates.map(c => [c["商品名1"], c["商品名2"]].filter(Boolean).join(" ")).join(" / "), false, true);
+  fillPrices(res.candidates, mySeq);   // 価格は画面に出すだけ（待たずに並行して取る）
 
   // ---- 画像の表示 ----
   let img = await imgPromise;
