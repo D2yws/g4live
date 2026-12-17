@@ -26,7 +26,7 @@
 </style>
 </head>
 <body>
-<h1>Gemini 4 Live 忘備録アシスタント <span style="font-size:13px;color:#8cf">v1.27</span></h1>
+<h1>Gemini 4 Live 忘備録アシスタント <span style="font-size:13px;color:#8cf">v1.28</span></h1>
 
 <div style="font-size:13px;margin:0 0 8px;"><a href="scan.html" style="color:#8cf">📷 バーコードスキャナーはこちら（別ページ）</a></div>
 
@@ -40,6 +40,9 @@
 
   <label for="sbkey">Supabaseの公開キー（publishable key。商品検索・履歴用）</label>
   <input type="password" id="sbkey" autocomplete="off" placeholder="sb_publishable_...">
+
+  <label for="sbpass">合言葉（履歴の保存に使います。スキャナー画面と共通）</label>
+  <input type="password" id="sbpass" autocomplete="off" placeholder="合言葉">
 </details>
 
 <div class="row">
@@ -65,6 +68,7 @@ const RECV_RATE = 24000;
 const KEY_STORAGE = "gemini4live_api_key";
 const SBURL_STORAGE = "gemini4live_sb_url";
 const SBKEY_STORAGE = "gemini4live_sb_key";
+const SBPASS_STORAGE = "g4_scan_price_pass";
 const RPC_TIMEOUT_MS = 20000;
 
 // ---- 本番設定（固定）----
@@ -245,6 +249,7 @@ let greetingMaxTimer = null;
 const elKey    = document.getElementById("key");
 const elSbUrl  = document.getElementById("sburl");
 const elSbKey  = document.getElementById("sbkey");
+const elSbPass = document.getElementById("sbpass");
 const elStart  = document.getElementById("btnStart");
 const elStop   = document.getElementById("btnStop");
 const elClear  = document.getElementById("btnClear");
@@ -256,6 +261,7 @@ try {
   const saved = localStorage.getItem(KEY_STORAGE);        if (saved)        elKey.value   = saved;
   const savedSbUrl = localStorage.getItem(SBURL_STORAGE); if (savedSbUrl)   elSbUrl.value = savedSbUrl;
   const savedSbKey = localStorage.getItem(SBKEY_STORAGE); if (savedSbKey)   elSbKey.value = savedSbKey;
+  const savedSbPass = localStorage.getItem(SBPASS_STORAGE); if (savedSbPass) elSbPass.value = savedSbPass;
 } catch (e) {
   addSys("注意：このブラウザでは設定を保存できませんでした。毎回貼り付けてください。");
 }
@@ -624,7 +630,7 @@ function canonicalizeMemoLabel(a) {
 function supabaseCall(name, a) {
   a = a || {};
   if (name === "find_product")     return { fn: "g4_find_product", label: "商品検索", body: { keywords: String(a.keywords || "") } };
-  if (name === "save_memo")        return { fn: "g4_save_memo", label: "履歴の保存", body: { p_label: String(a.label || ""), p_codes: Array.isArray(a.codes) ? a.codes.map(String) : [], p_location: String(a.location || ""), p_utterance: String(a.utterance || "") } };
+  if (name === "save_memo")        return { fn: "g4_save_memo", label: "履歴の保存", body: { p_label: String(a.label || ""), p_codes: Array.isArray(a.codes) ? a.codes.map(String) : [], p_location: String(a.location || ""), p_utterance: String(a.utterance || ""), p_pass: elSbPass.value.trim() } };
   if (name === "find_memo")        return { fn: "g4_find_memo", label: "履歴の検索", body: { p_codes: Array.isArray(a.codes) ? a.codes.map(String) : [], p_keywords: String(a.keywords || "") } };
   if (name === "list_by_location") return { fn: "g4_list_location", label: "場所ごとの一覧", body: { p_location: String(a.location || "") } };
   return null;
@@ -687,7 +693,7 @@ function flushTurn() {
 }
 function buildSummary() {
   const u = loadUsage(), T = u.tools, R = u.turns, L = [];
-  L.push("【実戦集計 v1.27】ツール呼び出し " + T.length + "回／会話 " + R.length + "ターン");
+  L.push("【実戦集計 v1.28】ツール呼び出し " + T.length + "回／会話 " + R.length + "ターン");
   const kb = Math.round((u.bytes || 0) / 1024), cl = u.calls || 0;
   L.push("【Supabaseの通信量】呼び出し " + cl + "回／受け取った量 約" + kb + "KB／1回平均 約" + (cl ? Math.round(kb / cl * 10) / 10 : 0) + "KB／検索1回（ツール呼び出し）あたり 約" + (T.length ? Math.round(kb / T.length * 10) / 10 : 0) + "KB");
   const by = {};
@@ -874,6 +880,7 @@ function connectSession() {
     localStorage.setItem(KEY_STORAGE,   apiKey);
     localStorage.setItem(SBURL_STORAGE, elSbUrl.value.trim());
     localStorage.setItem(SBKEY_STORAGE, elSbKey.value.trim());
+    localStorage.setItem(SBPASS_STORAGE, elSbPass.value.trim());
   } catch (e) {}
 
   const url = "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent?key=" + encodeURIComponent(apiKey);
@@ -948,8 +955,9 @@ elClear.addEventListener("click", () => {
   try {
     localStorage.removeItem(KEY_STORAGE); localStorage.removeItem(SBURL_STORAGE);
     localStorage.removeItem(SBKEY_STORAGE);
+    localStorage.removeItem(SBPASS_STORAGE);
   } catch (e) {}
-  elKey.value = ""; elSbUrl.value = ""; elSbKey.value = "";
+  elKey.value = ""; elSbUrl.value = ""; elSbKey.value = ""; elSbPass.value = "";
   addSys("保存したキー・URLを消しました");
 });
 </script>
