@@ -57,11 +57,18 @@
   .sys { color: #6b6b8a; }
   .tool { color: var(--purple); }
   .err { color: #d62839; font-weight: bold; }
+  .action-box { background:#fff; border:2px solid var(--ink); border-radius:14px; padding:8px; margin-bottom:8px; }
+  .action-box .pattern { font-size:13px; font-weight:bold; margin-bottom:6px; }
+  .qty-row { display:flex; gap:8px; align-items:center; margin-bottom:8px; }
+  .qty-row input { width:90px; font-size:22px; font-weight:bold; text-align:center; padding:6px; border:2px solid var(--ink); border-radius:10px; }
+  .action-btns { display:flex; flex-direction:column; gap:8px; }
+  .action-btns button { width:100%; }
+  .action-done { font-size:14px; font-weight:bold; color:#0a7a4b; margin-top:6px; }
 </style>
 </head>
 <body>
 <div id="top">
-  <div class="title">📷 スキャナー<span class="ver">v1.6</span></div>
+  <div class="title">📷 スキャナー<span class="ver">v1.7</span></div>
   <details id="settings">
     <summary>⚙</summary>
     <div class="panel">
@@ -316,7 +323,8 @@ async function handleScanJan(jan) {
     return;
   }
   if (!res.found || !res.candidates || !res.candidates.length) {
-    elResult.innerHTML = "<span style='color:#e07a00'>商品が見つかりません（JAN: " + esc(jan) + "）</span>";
+    elResult.innerHTML = "<span style='color:#e07a00'>商品マスタにありません（JAN: " + esc(jan) + "）</span>";
+    renderActions(jan, null, mySeq);
     return;
   }
 
@@ -353,6 +361,7 @@ async function handleScanJan(jan) {
   addLog("[項目名] " + Object.keys(res.candidates[0] || {}).join(","), false, true);
   addLog("[スキャン結果] " + res.candidates.map(c => [c["商品名1"], c["商品名2"]].filter(Boolean).join(" ")).join(" / "), false, true);
   fillPrices(res.candidates, mySeq);   // 価格は画面に出すだけ（待たずに並行して取る）
+  renderActions(jan, res.candidates[0], mySeq);
 
   // ---- 画像の表示 ----
   let img = await imgPromise;
@@ -384,6 +393,76 @@ async function handleScanJan(jan) {
     addLog("[画像] 見つかりました：" + img.file_name + "（" + img.ext + "）。Driveから読み込みます", false, true);
     showScanImage(box, img);
   }
+}
+
+
+// =====================================================================
+// スキャン後のボタン（数量＋処理）。押した処理は scan_requests に記録される
+// パターン1: product_infoあり・SD未アップ → SDアップ（出品前）＋在庫合わせ
+// パターン2: product_infoあり・SDアップ済み → 在庫合わせ／1行追加（訳あり枠）
+// パターン3: product_infoなし → product_info登録＋在庫合わせ／1行追加（訳あり枠）
+// =====================================================================
+const ACTION_LABELS = {
+  sd_upload: "SDアップ（出品前）＋在庫合わせ",
+  stock_adjust: "在庫合わせ",
+  add_row_wakeari: "1行追加（訳あり枠）",
+  register_product_info: "product_info登録＋在庫合わせ"
+};
+const PATTERN_ACTIONS = {
+  1: ["sd_upload", "stock_adjust"],
+  2: ["stock_adjust", "add_row_wakeari"],
+  3: ["register_product_info", "add_row_wakeari"]
+};
+const PATTERN_TEXT = {
+  1: "product_infoあり・SD未アップ",
+  2: "product_infoあり・SDアップ済み",
+  3: "product_infoなし"
+};
+
+async function renderActions(jan, cand, mySeq) {
+  const st = await callSupabaseRpc("g4_scan_status", { p_jan: jan }, "パターン判定");
+  if (mySeq !== _scanSeq) return;
+  const box = document.createElement("div");
+  box.className = "action-box";
+  if (!st || st.ok === false) {
+    box.innerHTML = "<span style='color:#d62839'>判定失敗：" + esc((st && st.error) || "不明") + "</span>";
+    elResult.prepend(box);
+    return;
+  }
+  const pattern = st.pattern;
+  const code = cand ? String(cand["商品コード"] || "") : "";
+  box.innerHTML =
+    '<div class="pattern">' + esc(PATTERN_TEXT[pattern] || ("パターン" + pattern)) +
+    (st.sd_code ? "（SD品番 " + esc(st.sd_code) + "）" : "") + "</div>" +
+    '<div class="qty-row"><span>数量</span><input type="number" inputmode="numeric" min="0" id="actionQty" placeholder="5"><span>個</span></div>' +
+    '<div class="action-btns">' +
+    (PATTERN_ACTIONS[pattern] || []).map(a =>
+      '<button data-action="' + a + '">' + esc(ACTION_LABELS[a]) + "</button>").join("") +
+    "</div>" +
+    '<div class="action-done"></div>';
+  elResult.prepend(box);
+  box.querySelectorAll("button[data-action]").forEach(btn => {
+    btn.addEventListener("click", async () => {
+      const qtyRaw = box.querySelector("#actionQty").value.trim();
+      const qty = qtyRaw === "" ? null : Number(qtyRaw);
+      if (qty !== null && (!Number.isInteger(qty) || qty < 0)) {
+        box.querySelector(".action-done").textContent = "数量は0以上の整数で入れてください";
+        return;
+      }
+      box.querySelectorAll("button").forEach(b => b.disabled = true);
+      const r = await callSupabaseRpc("g4_scan_action",
+        { p_jan: jan, p_qty: qty, p_action: btn.dataset.action, p_aladdin_code: code || null },
+        "処理記録");
+      if (r && r.ok) {
+        box.querySelector(".action-done").textContent =
+          "記録しました：" + ACTION_LABELS[btn.dataset.action] + (qty !== null ? "（" + qty + "個）" : "");
+        beep();
+      } else {
+        box.querySelector(".action-done").textContent = "記録失敗：" + ((r && r.error) || "不明");
+        box.querySelectorAll("button").forEach(b => b.disabled = false);
+      }
+    });
+  });
 }
 
 // =====================================================================
