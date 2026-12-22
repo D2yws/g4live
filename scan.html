@@ -68,7 +68,7 @@
 </head>
 <body>
 <div id="top">
-  <div class="title">📷 スキャナー<span class="ver">v1.7</span></div>
+  <div class="title">📷 スキャナー<span class="ver">v1.8</span></div>
   <details id="settings">
     <summary>⚙</summary>
     <div class="panel">
@@ -403,14 +403,14 @@ async function handleScanJan(jan) {
 // パターン3: product_infoなし → product_info登録＋在庫合わせ／1行追加（訳あり枠）
 // =====================================================================
 const ACTION_LABELS = {
-  sd_upload: "SDアップ（出品前）＋在庫合わせ",
+  sd_upload: "SDアップ＋在庫合わせ",
   stock_adjust: "在庫合わせ",
   add_row_wakeari: "1行追加（訳あり枠）",
   register_product_info: "product_info登録＋在庫合わせ"
 };
 const PATTERN_ACTIONS = {
   1: ["sd_upload", "stock_adjust"],
-  2: ["stock_adjust", "add_row_wakeari"],
+  2: ["sd_upload", "stock_adjust", "add_row_wakeari"],
   3: ["register_product_info", "add_row_wakeari"]
 };
 const PATTERN_TEXT = {
